@@ -684,25 +684,67 @@ async function confirmBooking() {
 
 async function cancelMyBooking(id) {
   if (!confirm('هل تريد إلغاء هذا الحجز؟')) return;
-  const target = state.myBookings.find(b => b.id === id);
-  const { data: updatedRows, error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id).select();
-  if (error || !updatedRows || !updatedRows.length) {
-    // إذا كانت قاعدة البيانات تمنع العميل من التعديل المباشر، نسجل طلب الإلغاء ونشعر الإدارة فوراً
-    const dateStr = target?.booking_date || state.selectedDate;
-    const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
+  const target = state.myBookings.find(b => String(b.id) === String(id));
+  const targetId = target ? target.id : id;
+
+  // محاولة التحديث المباشر في جدول bookings
+  let cancelledInDb = false;
+  try {
+    const { data: updatedRows, error } = await sb
+      .from('bookings')
+      .update({ status: 'cancelled' })
+      .eq('id', targetId)
+      .select();
+
+    if (!error && Array.isArray(updatedRows) && updatedRows.length > 0) {
+      cancelledInDb = true;
+    } else {
+      // محاولة استدعاء RPC إن وجدت في قاعدة البيانات
+      const { data: rpcRes, error: rpcErr } = await sb.rpc('cancel_customer_booking', { p_booking_id: targetId });
+      if (!rpcErr && rpcRes !== false) {
+        cancelledInDb = true;
+      }
+    }
+  } catch (_) {}
+
+  const dateStr = target?.booking_date || state.selectedDate;
+  const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
+
+  // تحديث الحالة محلياً فوراً حتى لا يعلق العميل، وإذا لم يسمح RLS بالتعديل المباشر نرسل طلب إلغاء فوري للإدارة
+  if (target) {
+    target.status = 'cancelled';
+  }
+
+  if (cancelledInDb) {
     notifyCustomerOnce(
       { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
-      'تم إرسال طلب إلغاء الحجز ❌',
-      `تم إرسال طلب إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''} للإدارة للتنفيذ الفوري.`,
+      'إلغاء حجز ❌',
+      `تم إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+      'cancel'
+    );
+    pushNotification(
+      'staff_all',
+      'إلغاء حجز من العميل ❌',
+      `ألغى ${state.profile.full_name} حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+      'cancel'
+    );
+    await refreshDayData();
+    showInAppBanner('تم إلغاء الحجز وإرسال الإشعار ❌', `تم إلغاء الحجز وإشعار الإدارة (${dateStr}${hourStr ? ` • ${hourStr}` : ''}).`, 'cancel');
+  } else {
+    notifyCustomerOnce(
+      { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
+      'تم تسجيل طلب إلغاء الحجز ❌',
+      `تم تسجيل طلب إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''} وإرسال إشعار للإدارة.`,
       'cancel'
     );
     pushNotification(
       'staff_all',
       'طلب إلغاء حجز من عميل ❌',
-      `يطلب العميل ${state.profile.full_name} إلغاء حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+      `يطلب العميل ${state.profile.full_name} إلغاء حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''} (يرجى اعتماد الإلغاء في الجدول).`,
       'cancel'
     );
-    showInAppBanner('تم إرسال طلب الإلغاء للإدارة ❌', `تم إشعار الإدارة لإلغاء الحجز (${dateStr}${hourStr ? ` • ${hourStr}` : ''}) وإرسال واتساب.`, 'cancel');
+    render();
+    showInAppBanner('تم إرسال طلب الإلغاء للإدارة ❌', `صلاحيات قاعدة البيانات تتطلب اعتماد الإدارة؛ تم إرسال الطلب وإشعار واتساب (${dateStr}${hourStr ? ` • ${hourStr}` : ''}).`, 'cancel');
     sendAdminWhatsAppNotification({
       titleText: 'طلب إلغاء حجز من عميل',
       customerName: state.profile.full_name,
@@ -716,27 +758,7 @@ async function cancelMyBooking(id) {
       payMethod: 'طلب عميل',
       ref: state.profile.phone || '-'
     });
-    return;
   }
-
-  const dateStr = target?.booking_date || state.selectedDate;
-  const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
-
-  notifyCustomerOnce(
-    { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
-    'إلغاء حجز ❌',
-    `تم إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
-    'cancel'
-  );
-  pushNotification(
-    'staff_all',
-    'إلغاء حجز من العميل ❌',
-    `ألغى ${state.profile.full_name} حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
-    'cancel'
-  );
-
-  await refreshDayData();
-  showInAppBanner('تم إلغاء الحجز وإرسال الإشعار ❌', `تم إلغاء الحجز وإشعار الإدارة (${dateStr}${hourStr ? ` • ${hourStr}` : ''}).`, 'cancel');
 }
 
 // ================= عمليات الإدارة والتحكم في المستخدمين =================
@@ -1488,8 +1510,9 @@ function renderMyBookings() {
             </div>
             <div class="text-[11px] text-slate-400 mt-1">${b.payment_info}</div>
             ${canCancel ? `
-              <button onclick="cancelMyBooking(${b.id})" class="mt-2 text-xs text-rose-600 font-bold underline">
-                إلغاء الحجز
+              <button type="button" onclick="cancelMyBooking('${b.id}')"
+                class="mt-2.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-xs text-rose-700 font-extrabold inline-flex items-center gap-1">
+                <span>❌ إلغاء الحجز</span>
               </button>
             ` : ''}
           </div>
