@@ -55,7 +55,7 @@ const state = {
   allBookings: [],
   allProfiles: [],
   activeTab: 'book', // book | my | admin_sched | admin_settings | admin_users | admin_reports
-  authMode: 'customer_login', // customer_login | customer_signup | staff_login
+  authMode: 'customer_login', // customer_login | customer_signup | customer_reset | staff_login
   payType: 'deposit', // deposit | full
   payMethod: 'فودافون كاش',
   payRef: '',
@@ -202,13 +202,41 @@ async function refreshDayData() {
   }
 }
 
-// ================= عمليات المصادقة =================
+// ================= عمليات المصادقة واستعادة الباسورد =================
 async function handleAuth(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const password = fd.get('password').trim();
 
   try {
+    if (state.authMode === 'customer_reset') {
+      const phone = (fd.get('phone') || '').trim();
+      const newPass = (fd.get('new_password') || '').trim();
+      const confirmPass = (fd.get('confirm_password') || '').trim();
+      const cleanPhone = phone.replace(/\D/g, '');
+
+      if (!cleanPhone) return alert('يرجى إدخال رقم الموبايل المسجل');
+      if (newPass.length < 6) return alert('كلمة السر الجديدة يجب ألا تقل عن 6 أحرف');
+      if (newPass !== confirmPass) return alert('كلمتا السر غير متطابقتين');
+
+      const { data, error } = await sb.rpc('reset_customer_password', {
+        p_phone: cleanPhone,
+        p_new_password: newPass
+      });
+      if (error) {
+        return alert('تعذر تغيير كلمة السر تلقائياً. تأكد من إنشاء دالة reset_customer_password في Supabase أو تواصل مع الإدارة: ' + error.message);
+      }
+      if (data && data.success === false) {
+        return alert(data.message || 'لم يتم العثور على حساب بهذا الرقم');
+      }
+
+      alert('تم تغيير كلمة السر بنجاح ✅ يمكنك الآن تسجيل الدخول بكلمة السر الجديدة');
+      state.authMode = 'customer_login';
+      render();
+      return;
+    }
+
+    const password = (fd.get('password') || '').trim();
+
     if (state.authMode === 'customer_signup') {
       const name = fd.get('full_name').trim();
       const phone = fd.get('phone').trim();
@@ -284,7 +312,6 @@ async function confirmBooking() {
   const payLabel = state.payType === 'full' ? 'مدفوع بالكامل 💯' : 'عربون فقط ✅';
   const payInfoStr = `${payLabel} | ${state.payMethod} (مرجع: ${ref})`;
 
-  // توزيع المدفوع على الساعات المحجوزة
   let remainingPaidToDistribute = paidNow;
   const rows = sorted.map((h, idx) => {
     const hPrice = getHourPrice(h);
@@ -320,7 +347,6 @@ async function confirmBooking() {
     return;
   }
 
-  // تجهيز رسالة واتساب
   const msg = `*حجز ملعب بادل جديد* 🎾
 الاسم: ${state.profile.full_name}
 الموبايل: ${state.profile.phone || '-'}
@@ -349,7 +375,7 @@ async function cancelMyBooking(id) {
   render();
 }
 
-// ================= عمليات الإدارة =================
+// ================= عمليات الإدارة والتحكم في المستخدمين =================
 async function staffManualBook(h) {
   const cName = prompt('اسم العميل:');
   if (!cName) return;
@@ -446,9 +472,49 @@ async function toggleUserActive(userId, currentActive) {
   render();
 }
 
+async function adminEditUserName(profile) {
+  const nextName = prompt('أدخل الاسم الجديد للمستخدم:', profile.full_name || '');
+  if (nextName === null) return;
+  const trimmed = nextName.trim();
+  if (!trimmed) return alert('الاسم لا يمكن أن يكون فارغاً');
+
+  const { error } = await sb.from('profiles').update({ full_name: trimmed }).eq('id', profile.id);
+  if (error) return alert('تعذر تحديث الاسم: ' + error.message);
+
+  if (state.user && state.user.id === profile.id) {
+    state.profile.full_name = trimmed;
+  }
+  await refreshDayData();
+  alert('تم تحديث اسم المستخدم بنجاح ✅');
+  render();
+}
+
+async function adminResetUserPassword(profile) {
+  const newPass = prompt(`أدخل كلمة السر الجديدة للحساب (${profile.full_name}):`, '');
+  if (newPass === null) return;
+  const trimmedPass = newPass.trim();
+  if (trimmedPass.length < 6) return alert('كلمة السر يجب ألا تقل عن 6 أحرف');
+
+  const { data, error } = await sb.rpc('admin_set_user_password', {
+    p_user_id: profile.id,
+    p_new_password: trimmedPass
+  });
+
+  if (error) {
+    return alert('تعذر تغيير كلمة السر. تأكد من إنشاء دالة admin_set_user_password في Supabase: ' + error.message);
+  }
+  if (data && data.success === false) {
+    return alert(data.message || 'لم يتم تغيير كلمة السر');
+  }
+
+  alert('تم تعيين كلمة السر الجديدة للمستخدم بنجاح ✅');
+}
+
 // ================= واجهات العرض =================
 function renderAuth() {
   const isStaffLogin = state.authMode === 'staff_login';
+  const isReset = state.authMode === 'customer_reset';
+
   return `
     <div class="bg-slate-900 text-white p-6 rounded-b-3xl shadow-lg">
       <div class="flex justify-between items-center mb-4">
@@ -464,7 +530,7 @@ function renderAuth() {
     </div>
 
     <div class="p-6 flex-1">
-      ${!isStaffLogin ? `
+      ${!isStaffLogin && !isReset ? `
         <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-6 font-bold text-sm">
           <button onclick="state.authMode='customer_login';render()"
             class="py-2.5 rounded-lg ${state.authMode==='customer_login' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}">
@@ -475,6 +541,11 @@ function renderAuth() {
             حساب جديد
           </button>
         </div>
+      ` : isReset ? `
+        <div class="mb-5 p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 text-xs font-bold flex justify-between items-center">
+          <span>استعادة وتغيير كلمة السر برقم الموبايل</span>
+          <button type="button" onclick="state.authMode='customer_login';render()" class="underline text-blue-700">رجوع</button>
+        </div>
       ` : `
         <div class="mb-5 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs font-bold">
           بوابة دخول الإدارة والمشرفين (Admin / Manager)
@@ -482,38 +553,69 @@ function renderAuth() {
       `}
 
       <form onsubmit="handleAuth(event)" class="space-y-4">
-        ${state.authMode === 'customer_signup' ? `
+        ${isReset ? `
           <div>
-            <label class="block text-xs font-bold mb-1 text-slate-600">الاسم بالكامل</label>
-            <input name="full_name" required placeholder="مثال: أحمد محمد"
-              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" />
-          </div>
-        ` : ''}
-
-        ${isStaffLogin ? `
-          <div>
-            <label class="block text-xs font-bold mb-1 text-slate-600">البريد الإلكتروني أو رقم الموبايل</label>
-            <input name="login_id" required placeholder="admin@padel.local"
-              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
-          </div>
-        ` : `
-          <div>
-            <label class="block text-xs font-bold mb-1 text-slate-600">رقم الموبايل</label>
+            <label class="block text-xs font-bold mb-1 text-slate-600">رقم الموبايل المسجل</label>
             <input name="phone" type="tel" required placeholder="01xxxxxxxxx"
               class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
           </div>
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">كلمة السر الجديدة</label>
+            <input name="new_password" type="password" required placeholder="6 أحرف على الأقل"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">تأكيد كلمة السر الجديدة</label>
+            <input name="confirm_password" type="password" required placeholder="أعد كتابة كلمة السر"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+          </div>
+          <button type="submit"
+            class="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-md">
+            تحديث كلمة السر الآن 🔄
+          </button>
+        ` : `
+          ${state.authMode === 'customer_signup' ? `
+            <div>
+              <label class="block text-xs font-bold mb-1 text-slate-600">الاسم بالكامل</label>
+              <input name="full_name" required placeholder="مثال: أحمد محمد"
+                class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" />
+            </div>
+          ` : ''}
+
+          ${isStaffLogin ? `
+            <div>
+              <label class="block text-xs font-bold mb-1 text-slate-600">البريد الإلكتروني أو رقم الموبايل</label>
+              <input name="login_id" required placeholder="admin@padel.local"
+                class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+            </div>
+          ` : `
+            <div>
+              <label class="block text-xs font-bold mb-1 text-slate-600">رقم الموبايل</label>
+              <input name="phone" type="tel" required placeholder="01xxxxxxxxx"
+                class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+            </div>
+          `}
+
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">كلمة السر</label>
+            <input name="password" type="password" required placeholder="••••••"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+          </div>
+
+          ${!isStaffLogin && state.authMode === 'customer_login' ? `
+            <div class="text-left">
+              <button type="button" onclick="state.authMode='customer_reset';render()"
+                class="text-xs font-bold text-blue-600 hover:underline">
+                نسيت كلمة السر؟ تغييرها الآن
+              </button>
+            </div>
+          ` : ''}
+
+          <button type="submit"
+            class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-md">
+            ${state.authMode === 'customer_signup' ? 'إنشاء حساب والدخول' : 'دخول'}
+          </button>
         `}
-
-        <div>
-          <label class="block text-xs font-bold mb-1 text-slate-600">كلمة السر</label>
-          <input name="password" type="password" required placeholder="••••••"
-            class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
-        </div>
-
-        <button type="submit"
-          class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-md">
-          ${state.authMode === 'customer_signup' ? 'إنشاء حساب والدخول' : 'دخول'}
-        </button>
       </form>
     </div>
   `;
@@ -829,25 +931,41 @@ function renderAdminUsers() {
   return `
     <div class="p-4 space-y-3">
       <h2 class="font-extrabold text-base text-slate-800">الموظفين والعملاء (${state.allProfiles.length})</h2>
-      ${state.allProfiles.map(p => `
-        <div class="p-3 rounded-xl border border-slate-200 bg-white flex justify-between items-center text-xs">
-          <div>
-            <div class="font-bold text-sm">${p.full_name}</div>
-            <div class="text-slate-500">${p.phone || 'حساب إدارة'}</div>
+      <p class="text-[11px] text-slate-500">يمكنك تعديل الاسم والدور والحالة وتعيين كلمة سر جديدة لأي مستخدم.</p>
+      ${state.allProfiles.map(p => {
+        const safeProf = encodeURIComponent(JSON.stringify({ id: p.id, full_name: p.full_name, phone: p.phone, role: p.role, active: p.active }));
+        return `
+        <div class="p-3 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs">
+          <div class="flex justify-between items-center">
+            <div>
+              <div class="font-bold text-sm text-slate-900">${p.full_name}</div>
+              <div class="text-slate-500">${p.phone || 'حساب إدارة'}</div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <select onchange="updateUserRole('${p.id}', this.value)" class="p-1.5 border rounded-lg font-bold bg-slate-50">
+                <option value="customer" ${p.role==='customer'?'selected':''}>عميل</option>
+                <option value="manager" ${p.role==='manager'?'selected':''}>مشرف</option>
+                <option value="admin" ${p.role==='admin'?'selected':''}>أدمن</option>
+              </select>
+              <button onclick="toggleUserActive('${p.id}', ${p.active})"
+                class="px-2 py-1.5 rounded-lg font-bold ${p.active ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
+                ${p.active ? 'نشط' : 'موقوف'}
+              </button>
+            </div>
           </div>
-          <div class="flex items-center gap-1.5">
-            <select onchange="updateUserRole('${p.id}', this.value)" class="p-1.5 border rounded-lg font-bold bg-slate-50">
-              <option value="customer" ${p.role==='customer'?'selected':''}>عميل</option>
-              <option value="manager" ${p.role==='manager'?'selected':''}>مشرف</option>
-              <option value="admin" ${p.role==='admin'?'selected':''}>أدمن</option>
-            </select>
-            <button onclick="toggleUserActive('${p.id}', ${p.active})"
-              class="px-2 py-1.5 rounded-lg font-bold ${p.active ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
-              ${p.active ? 'نشط' : 'موقوف'}
+          <div class="flex gap-2 pt-2 border-t border-slate-100 font-bold">
+            <button onclick='adminEditUserName(JSON.parse(decodeURIComponent("${safeProf}")))'
+              class="flex-1 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800">
+              ✏️ تعديل الاسم
+            </button>
+            <button onclick='adminResetUserPassword(JSON.parse(decodeURIComponent("${safeProf}")))'
+              class="flex-1 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900">
+              🔑 تغيير الباسورد
             </button>
           </div>
         </div>
-      `).join('')}
+      `;
+      }).join('')}
     </div>
   `;
 }
