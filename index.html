@@ -37,12 +37,11 @@ const state = {
   court: { id: 1, name: 'الملعب الرئيسي' },
   settings: {
     venue_name: 'ملعب فتح الله للبادل',
-
     normal_price: 300,
     peak_price: 450,
     peak_from: 17,
     deposit_percent: 30,
-    opening_hour: 8,99
+    opening_hour: 8,
     closing_hour: 24,
     whatsapp: '201000000000',
     vf_cash: '01000000000',
@@ -120,10 +119,14 @@ function isAdmin() {
 
 // ================= تحميل البيانات من SUPABASE =================
 async function initApp() {
-  const { data: { session } } = await sb.auth.getSession();
-  if (session?.user) {
-    state.user = session.user;
-    await loadProfileAndData();
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (session?.user) {
+      state.user = session.user;
+      await loadProfileAndData();
+    }
+  } catch (err) {
+    console.error('Init error:', err);
   }
   render();
 }
