@@ -230,6 +230,65 @@ function calcSelectionTotal() {
   return state.selectedHours.reduce((sum, h) => sum + getHourPrice(h), 0);
 }
 
+
+function isAfterTodayDate() {
+  const today = new Date().toISOString().split('T')[0];
+  return String(state.selectedDate || '') > today;
+}
+
+function getAvailableGiftHoursCount() {
+  if (!state.profile || isStaff()) return 0;
+  if (!isAfterTodayDate()) return 0;
+  const perk = getCurrentCustomerPerk();
+  return Math.max(0, Number(perk.gift_hours || 0));
+}
+
+function getFreeHoursMapForSelection() {
+  const giftCount = getAvailableGiftHoursCount();
+  const freeSet = new Set();
+  if (giftCount <= 0 || !state.selectedHours.length) return freeSet;
+  // ترتيب الساعات المختارة وتخصيص الساعات المجانية (0 ج) لعدد الساعات المتاحة في الرصيد
+  const sorted = [...state.selectedHours].sort((a, b) => a - b);
+  for (let i = 0; i < Math.min(giftCount, sorted.length); i++) {
+    freeSet.add(sorted[i]);
+  }
+  return freeSet;
+}
+
+function getEffectiveHourPriceForCustomer(h) {
+  const freeSet = getFreeHoursMapForSelection();
+  if (freeSet.has(h)) return 0;
+  return getHourPrice(h);
+}
+
+function calcCustomerSelectionTotal() {
+  return state.selectedHours.reduce((sum, h) => sum + getEffectiveHourPriceForCustomer(h), 0);
+}
+
+function calcCustomerPayAmounts() {
+  const total = calcCustomerSelectionTotal();
+  if (total === 0 || state.payType === 'full') {
+    return { total, paidNow: total, remaining: 0 };
+  }
+  const dep = Math.round((total * Number(state.settings.deposit_percent)) / 100);
+  return { total, paidNow: dep, remaining: total - dep };
+}
+
+function consumeGiftHoursAfterBooking(usedCount) {
+  if (!state.profile || usedCount <= 0) return;
+  const keys = getCustomerKeysForIdentifier({
+    phone: state.profile.phone,
+    customerId: state.user?.id || state.profile.id,
+    name: state.profile.full_name
+  });
+  const match = getPerkByKeys(keys);
+  if (match.key && state.vipPerks[match.key]) {
+    const currentGift = Math.max(0, Number(state.vipPerks[match.key].gift_hours || 0));
+    state.vipPerks[match.key].gift_hours = Math.max(0, currentGift - usedCount);
+    saveLocalPerks();
+  }
+}
+
 function calcPayAmounts() {
   const total = calcSelectionTotal();
   if (state.payType === 'full') {
@@ -606,17 +665,22 @@ async function confirmBooking() {
   if (!ref) return alert('يرجى إدخال رقم المحفظة أو مرجع التحويل');
 
   const sorted = [...state.selectedHours].sort((a, b) => a - b);
-  const { total, paidNow, remaining } = calcPayAmounts();
+  const freeSet = getFreeHoursMapForSelection();
+  const usedGiftCount = freeSet.size;
+  const { total, paidNow, remaining } = calcCustomerPayAmounts();
   const perk = getCurrentCustomerPerk();
   const hasDisc = Number(perk.discount_percent || 0) > 0;
-  const payLabel = state.payType === 'full' ? 'مدفوع بالكامل 💯' : 'عربون فقط ✅';
-  const payInfoStr = `${payLabel} | ${state.payMethod} (مرجع: ${ref})${hasDisc ? ` | خصم مميز ${perk.discount_percent}%` : ''}`;
+  const payLabel = total === 0 ? 'ساعة هدية مجانية 🎁' : (state.payType === 'full' ? 'مدفوع بالكامل 💯' : 'عربون فقط ✅');
+  const payInfoStr = `${payLabel} | ${state.payMethod} (مرجع: ${ref})${usedGiftCount > 0 ? ` | هدية ${usedGiftCount} ساعة` : ''}${hasDisc ? ` | خصم مميز ${perk.discount_percent}%` : ''}`;
 
   let remainingPaidToDistribute = paidNow;
   const rows = sorted.map((h, idx) => {
-    const hPrice = getHourPrice(h);
+    const isFreeHour = freeSet.has(h);
+    const hPrice = isFreeHour ? 0 : getHourPrice(h);
     let hPaid = 0;
-    if (state.payType === 'full') {
+    if (isFreeHour || hPrice === 0) {
+      hPaid = 0;
+    } else if (state.payType === 'full') {
       hPaid = hPrice;
     } else if (idx === sorted.length - 1) {
       hPaid = remainingPaidToDistribute;
@@ -635,7 +699,7 @@ async function confirmBooking() {
       paid: hPaid,
       source: 'app',
       status: 'confirmed',
-      payment_info: payInfoStr
+      payment_info: isFreeHour ? `ساعة هدية مجانية 🎁 | ${state.payMethod} (مرجع: ${ref})` : payInfoStr
     };
   });
 
@@ -647,6 +711,9 @@ async function confirmBooking() {
     return;
   }
 
+  if (usedGiftCount > 0) {
+    consumeGiftHoursAfterBooking(usedGiftCount);
+  }
   const rangesStr = fmtRanges(sorted);
   // إشعار واحد للعميل وإشعار واحد للإدارة بدون تكرار
   notifyCustomerOnce(
@@ -1353,10 +1420,12 @@ function renderCustomerBooking() {
   for (let h = Number(state.settings.opening_hour); h < Number(state.settings.closing_hour); h++) {
     hours.push(h);
   }
-  const { total, paidNow, remaining } = calcPayAmounts();
+  const { total, paidNow, remaining } = calcCustomerPayAmounts();
+  const freeSet = getFreeHoursMapForSelection();
   const perk = getCurrentCustomerPerk();
   const activeDisc = Number(perk.discount_percent || 0);
   const giftHrs = Number(perk.gift_hours || 0);
+  const afterToday = isAfterTodayDate();
 
   return `
     <div class="p-4 space-y-4">
@@ -1369,7 +1438,7 @@ function renderCustomerBooking() {
             <div class="text-[11px] mt-0.5">
               ${activeDisc > 0 ? `خصم فوري <b>${activeDisc}%</b> على الأسعار` : ''}
               ${activeDisc > 0 && giftHrs > 0 ? ' • ' : ''}
-              ${giftHrs > 0 ? `رصيد ساعات هدية: <b>${giftHrs} ساعة</b>` : ''}
+              ${giftHrs > 0 ? `رصيد ساعات هدية: <b>${giftHrs} ساعة</b> (${afterToday ? 'مفعّلة الآن لتاريخ بعد اليوم = 0 ج' : 'تُحتسب 0 ج عند الحجز بعد تاريخ اليوم'})` : ''}
             </div>
           </div>
           <span class="px-2.5 py-1 rounded-xl bg-amber-400 font-extrabold text-[11px]">VIP</span>
@@ -1399,7 +1468,8 @@ function renderCustomerBooking() {
             const busy = state.busySlots.find(b => b.start_hour === h);
             const blocked = state.blockedSlots.find(b => b.start_hour === h);
             const selected = state.selectedHours.includes(h);
-            const price = getHourPrice(h);
+            const isFreeSlot = selected && freeSet.has(h);
+            const price = isFreeSlot ? 0 : getHourPrice(h);
 
             if (blocked) {
               return `<div class="p-2.5 rounded-xl bg-slate-200 text-slate-400 text-center text-xs border border-slate-300">
@@ -1418,7 +1488,7 @@ function renderCustomerBooking() {
                 ? 'bg-emerald-600 text-white border-emerald-700 shadow-md'
                 : 'bg-white text-slate-800 border-slate-200 hover:border-emerald-400'}">
               <div class="font-bold text-xs">${fmtHour(h)}</div>
-              <div class="text-[11px] mt-0.5 ${selected ? 'text-emerald-100' : 'text-slate-500'}">${price} ج</div>
+              <div class="text-[11px] mt-0.5 ${selected ? 'text-emerald-100' : 'text-slate-500'}">${isFreeSlot ? '0 ج (هدية 🎁)' : `${price} ج`}</div>
             </button>`;
           }).join('')}
         </div>
