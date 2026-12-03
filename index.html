@@ -49,7 +49,8 @@ const state = {
     vf_cash: '01000000000',
     instapay: 'padel@instapay'
   },
-  selectedDate: new Date().toISOString().split('T')[0],
+  selectedDate: (function(){ const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })(),
+  lastKnownToday: (function(){ const d=new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })(),
   selectedHours: [],
   busySlots: [],
   blockedSlots: [],
@@ -153,6 +154,32 @@ function renderBrandHeaderBadge() {
   `;
 }
 
+
+function getLocalTodayStr(d = new Date()) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function syncTodayDateIfRolledOver() {
+  const currentLocalToday = getLocalTodayStr();
+  if (!state.lastKnownToday) {
+    state.lastKnownToday = currentLocalToday;
+    return false;
+  }
+  if (state.lastKnownToday !== currentLocalToday) {
+    const prevToday = state.lastKnownToday;
+    state.lastKnownToday = currentLocalToday;
+    if (!state.selectedDate || state.selectedDate === prevToday || state.selectedDate < currentLocalToday) {
+      state.selectedDate = currentLocalToday;
+      state.selectedHours = [];
+      return true;
+    }
+  }
+  return false;
+}
+
 function fmtHour(h) {
   const hr = h % 24;
   if (hr === 0) return '12:00 ص';
@@ -232,7 +259,7 @@ function calcSelectionTotal() {
 
 
 function isAfterTodayDate() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayStr();
   return String(state.selectedDate || '') > today;
 }
 
@@ -427,6 +454,17 @@ function markAllNotificationsRead() {
 // ================= تحميل البيانات من SUPABASE =================
 async function initApp() {
   loadLocalData();
+  const initialLocalToday = getLocalTodayStr();
+  state.lastKnownToday = initialLocalToday;
+  state.selectedDate = initialLocalToday;
+
+  // فحص تلقائي كل 30 ثانية وعند عودة التركيز للتطبيق لقلب التاريخ فوراً بعد 12:00 ص
+  setInterval(() => {
+    if (syncTodayDateIfRolledOver() && state.user) {
+      refreshDayData().then(() => render());
+    }
+  }, 30000);
+
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (session?.user) {
@@ -656,6 +694,9 @@ window.addEventListener('popstate', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     syncAppIdentity();
+    if (syncTodayDateIfRolledOver() && state.user) {
+      refreshDayData().then(() => render());
+    }
   }
 });
 
@@ -1111,7 +1152,7 @@ function getFilteredBookingsForReport() {
     return confirmed.filter(b => b.booking_date === state.selectedDate);
   }
   if (state.reportFilter === 'month') {
-    const prefix = (state.selectedDate || new Date().toISOString().split('T')[0]).slice(0, 7);
+    const prefix = (state.selectedDate || getLocalTodayStr()).slice(0, 7);
     return confirmed.filter(b => String(b.booking_date || '').startsWith(prefix));
   }
   return confirmed;
@@ -1448,7 +1489,7 @@ function renderCustomerBooking() {
       <div class="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 flex items-center justify-between">
         <div>
           <div class="text-xs text-slate-500">اختر التاريخ</div>
-          <input type="date" value="${state.selectedDate}" min="${new Date().toISOString().split('T')[0]}"
+          <input type="date" value="${state.selectedDate}" min="${getLocalTodayStr()}"
             onchange="state.selectedDate=this.value;state.selectedHours=[];refreshDayData().then(render)"
             class="font-bold text-slate-900 bg-transparent outline-none mt-0.5" />
         </div>
@@ -1553,7 +1594,7 @@ function renderCustomerBooking() {
 }
 
 function renderMyBookings() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayStr();
   return `
     <div class="p-4 space-y-3">
       ${renderNotificationsBox()}
@@ -2119,6 +2160,10 @@ function renderInAppBanner() {
 
 function render() {
   syncAppIdentity();
+  if (syncTodayDateIfRolledOver() && state.user) {
+    refreshDayData().then(() => render());
+    return;
+  }
   const root = document.getElementById('app');
   if (!state.user || !state.profile) {
     root.innerHTML = renderAuth();
