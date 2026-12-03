@@ -67,6 +67,7 @@ const state = {
   vipPerks: {}, // امتيازات العملاء المميزين
   notifications: {}, // إشعارات العملاء والإدارة داخل التطبيق
   inAppBanner: null, // إشعار فوري منبثق داخل التطبيق
+  lastWhatsAppUrl: '',
   staffAddHour: null,
   staffAddMode: 'registered', // registered | manual
   staffSelectedCustomerId: '',
@@ -462,10 +463,10 @@ function toggleHour(h) {
   render();
 }
 
-function sendAdminWhatsAppNotification({ customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
+function buildAdminWhatsAppUrl({ customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
   const cleanAdminWa = String(state.settings.whatsapp || '').replace(/\D/g, '');
-  if (!cleanAdminWa) return;
-  const msg = `*إشعار حجز جديد للأدمن / المدير* 🔔🎾
+  if (!cleanAdminWa) return '';
+  const msg = `*إشعار حجز جديد للأدمن / المدير*
 العميل: ${customerName}
 الموبايل: ${customerPhone || '-'}
 التاريخ: ${dateStr}
@@ -476,8 +477,20 @@ function sendAdminWhatsAppNotification({ customerName, customerPhone, dateStr, r
 المتبقي: ${remaining} ج
 وسيلة الدفع: ${payMethod} (مرجع: ${ref || '-'})`;
 
-  const waUrl = `https://wa.me/${cleanAdminWa}?text=${encodeURIComponent(msg)}`;
-  window.open(waUrl, '_blank');
+  return `https://wa.me/${cleanAdminWa}?text=${encodeURIComponent(msg)}`;
+}
+
+function sendAdminWhatsAppNotification(payload) {
+  const waUrl = buildAdminWhatsAppUrl(payload);
+  if (!waUrl) return;
+  state.lastWhatsAppUrl = waUrl;
+  const a = document.createElement('a');
+  a.href = waUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 async function confirmBooking() {
@@ -1761,9 +1774,15 @@ function renderInAppBanner() {
 
   return `
     <div class="mx-3 mt-3 p-3 rounded-2xl border shadow-lg flex justify-between items-start gap-2 ${colorClass} z-30">
-      <div class="text-xs">
+      <div class="text-xs space-y-1.5">
         <div class="font-extrabold">${b.title}</div>
-        <div class="text-[11px] mt-0.5 opacity-95">${b.message}</div>
+        <div class="text-[11px] opacity-95">${b.message}</div>
+        ${state.lastWhatsAppUrl ? `
+          <a href="${state.lastWhatsAppUrl}" target="_blank" rel="noopener noreferrer"
+            class="inline-block mt-1 px-2.5 py-1 rounded-lg bg-slate-950/20 font-extrabold text-[11px] underline">
+            📲 فتح رسالة واتساب مرة أخرى
+          </a>
+        ` : ''}
       </div>
       <button type="button" onclick="dismissInAppBanner()" class="text-xs font-extrabold px-2 py-0.5 rounded-lg bg-black/15">✕</button>
     </div>
