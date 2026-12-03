@@ -7,7 +7,9 @@
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%D8%AD%D8%AC%D8%B2%20%D9%85%D9%84%D8%B9%D8%A8%20%D8%A7%D9%84%D8%A8%D8%A7%D8%AF%D9%84%22%2C%22short_name%22%3A%22Padel%20Club%22%2C%22start_url%22%3A%22.%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D" />
+  <link id="appManifest" rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22Fathalla%20padel%22%2C%22short_name%22%3A%22Fathalla%20padel%22%2C%22start_url%22%3A%22.%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D" />
+  <link id="appIcon" rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f172a'/%3E%3Cellipse cx='30' cy='25' rx='13' ry='16' transform='rotate(-22 30 25)' fill='none' stroke='%2334d399' stroke-width='4'/%3E%3Cline x1='22' y1='17' x2='38' y2='33' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='20' y1='25' x2='40' y2='25' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='30' y1='13' x2='30' y2='37' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Crect x='39' y='37' width='6' height='17' rx='3' transform='rotate(-22 39 37)' fill='%23f59e0b'/%3E%3Ccircle cx='49' cy='48' r='5' fill='%23a3e635'/%3E%3C/svg%3E" />
+  <link id="appleTouchIcon" rel="apple-touch-icon" href="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f172a'/%3E%3Cellipse cx='30' cy='25' rx='13' ry='16' transform='rotate(-22 30 25)' fill='none' stroke='%2334d399' stroke-width='4'/%3E%3Cline x1='22' y1='17' x2='38' y2='33' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='20' y1='25' x2='40' y2='25' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='30' y1='13' x2='30' y2='37' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Crect x='39' y='37' width='6' height='17' rx='3' transform='rotate(-22 39 37)' fill='%23f59e0b'/%3E%3Ccircle cx='49' cy='48' r='5' fill='%23a3e635'/%3E%3C/svg%3E" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
@@ -80,6 +82,77 @@ const state = {
 };
 
 // ================= دوال مساعدة =================
+
+function getCourtBrandName() {
+  const raw = String(state.settings?.venue_name || 'Fathalla padel').trim();
+  return raw || 'Fathalla padel';
+}
+
+function getBrandIconUrl() {
+  return "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f172a'/%3E%3Cellipse cx='30' cy='25' rx='13' ry='16' transform='rotate(-22 30 25)' fill='none' stroke='%2334d399' stroke-width='4'/%3E%3Cline x1='22' y1='17' x2='38' y2='33' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='20' y1='25' x2='40' y2='25' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Cline x1='30' y1='13' x2='30' y2='37' stroke='%2334d399' stroke-width='2' opacity='0.75'/%3E%3Crect x='39' y='37' width='6' height='17' rx='3' transform='rotate(-22 39 37)' fill='%23f59e0b'/%3E%3Ccircle cx='49' cy='48' r='5' fill='%23a3e635'/%3E%3C/svg%3E";
+}
+
+function syncAppIdentity() {
+  const brandName = getCourtBrandName();
+  const iconUrl = getBrandIconUrl();
+  document.title = brandName;
+
+  const iconEl = document.getElementById('appIcon');
+  if (iconEl) iconEl.setAttribute('href', iconUrl);
+
+  const appleEl = document.getElementById('appleTouchIcon');
+  if (appleEl) appleEl.setAttribute('href', iconUrl);
+
+  const manifestEl = document.getElementById('appManifest');
+  if (manifestEl) {
+    const manifestObj = {
+      name: brandName,
+      short_name: brandName,
+      start_url: window.location.href || '.',
+      scope: '.',
+      display: 'standalone',
+      background_color: '#0f172a',
+      theme_color: '#0f172a',
+      icons: [
+        {
+          src: iconUrl,
+          sizes: '192x192 512x512',
+          type: 'image/svg+xml',
+          purpose: 'any'
+        }
+      ]
+    };
+    manifestEl.setAttribute('href', 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifestObj)));
+  }
+}
+
+function returnToAppHome() {
+  state.inAppBanner = null;
+  if (state.user && state.profile) {
+    state.activeTab = isStaff() ? 'admin_sched' : 'book';
+    refreshDayData().then(() => render());
+  } else {
+    render();
+  }
+}
+
+function renderBrandHeaderBadge() {
+  const brandName = getCourtBrandName();
+  const iconUrl = getBrandIconUrl();
+  return `
+    <button type="button" onclick="returnToAppHome()" title="العودة إلى ${brandName}"
+      class="flex items-center gap-2.5 text-right group focus:outline-none">
+      <span class="w-9 h-9 rounded-xl bg-slate-800 border border-emerald-400/50 flex items-center justify-center shadow-sm overflow-hidden shrink-0 group-active:scale-95 transition">
+        <img src="${iconUrl}" alt="${brandName}" class="w-7 h-7 object-contain" />
+      </span>
+      <span class="leading-tight">
+        <span class="block font-extrabold text-sm text-emerald-400 group-hover:underline">${brandName}</span>
+        <span class="block text-[10px] text-slate-400">اضغط للعودة للتطبيق ↩</span>
+      </span>
+    </button>
+  `;
+}
+
 function fmtHour(h) {
   const hr = h % 24;
   if (hr === 0) return '12:00 ص';
@@ -504,6 +577,9 @@ function sendAdminWhatsAppNotification(payload) {
   const waUrl = buildAdminWhatsAppUrl(payload);
   if (!waUrl) return;
   state.lastWhatsAppUrl = waUrl;
+  try {
+    window.history.pushState({ fromPadelApp: true, tab: state.activeTab }, document.title, window.location.href);
+  } catch (_) {}
   const a = document.createElement('a');
   a.href = waUrl;
   a.target = '_blank';
@@ -512,6 +588,17 @@ function sendAdminWhatsAppNotification(payload) {
   a.click();
   document.body.removeChild(a);
 }
+
+window.addEventListener('popstate', () => {
+  syncAppIdentity();
+  returnToAppHome();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncAppIdentity();
+  }
+});
 
 async function confirmBooking() {
   if (!state.selectedHours.length) return alert('اختر ساعة واحدة على الأقل');
@@ -1062,13 +1149,22 @@ function renderAuth() {
 
   return `
     <div class="bg-slate-900 text-white p-6 rounded-b-3xl shadow-lg">
-      <div class="flex justify-between items-center mb-4">
-        <div>
-          <h1 class="text-2xl font-extrabold text-emerald-400">${state.settings.venue_name}</h1>
-          <p class="text-xs text-slate-300 mt-1">احجز ملعبك في ثواني 🎾</p>
+      <div class="flex justify-between items-center mb-4 gap-2">
+        <div class="flex items-center gap-3">
+          <button type="button" onclick="returnToAppHome()"
+            class="w-11 h-11 rounded-2xl bg-slate-800 border border-emerald-400/50 flex items-center justify-center shadow shrink-0">
+            <img src="${getBrandIconUrl()}" alt="${getCourtBrandName()}" class="w-8 h-8 object-contain" />
+          </button>
+          <div>
+            <button type="button" onclick="returnToAppHome()"
+              class="text-xl font-extrabold text-emerald-400 hover:underline text-right">
+              ${getCourtBrandName()}
+            </button>
+            <p class="text-xs text-slate-300 mt-0.5">احجز ملعبك في ثواني 🎾</p>
+          </div>
         </div>
         <button onclick="state.authMode='${isStaffLogin ? 'customer_login' : 'staff_login'}';render()"
-          class="text-xs px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-amber-300 font-bold">
+          class="text-xs px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-amber-300 font-bold shrink-0">
           ${isStaffLogin ? '👤 دخول العملاء' : '🔐 دخول الإدارة'}
         </button>
       </div>
@@ -1896,6 +1992,7 @@ function renderInAppBanner() {
 }
 
 function render() {
+  syncAppIdentity();
   const root = document.getElementById('app');
   if (!state.user || !state.profile) {
     root.innerHTML = renderAuth();
@@ -1911,12 +2008,12 @@ function render() {
   else if (state.activeTab === 'admin_reports') content = renderAdminReports();
 
   root.innerHTML = `
-    <div class="bg-slate-900 text-white px-4 py-3.5 flex justify-between items-center sticky top-0 z-20 shadow">
-      <div>
-        <div class="font-extrabold text-sm text-emerald-400">${state.settings.venue_name}</div>
-        <div class="text-[11px] text-slate-300">أهلاً، ${state.profile.full_name}</div>
+    <div class="bg-slate-900 text-white px-4 py-3 flex justify-between items-center sticky top-0 z-20 shadow gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        ${renderBrandHeaderBadge()}
+        <span class="text-[11px] text-slate-300 truncate border-r border-slate-700 pr-2.5">أهلاً، ${state.profile.full_name}</span>
       </div>
-      <button onclick="logout()" class="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-rose-300 font-bold">
+      <button onclick="logout()" class="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-rose-300 font-bold shrink-0">
         خروج
       </button>
     </div>
