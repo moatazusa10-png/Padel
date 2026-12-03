@@ -206,11 +206,17 @@ function saveLocalNotifications() {
   } catch (_) {}
 }
 
+// دالة موحدة لمنع التكرار وإضافة الإشعار مرة واحدة فقط لكل مستهدف
 function pushNotification(targetKey, title, message, type = 'info') {
   if (!targetKey) return;
   if (!Array.isArray(state.notifications[targetKey])) {
     state.notifications[targetKey] = [];
   }
+  const existsRecent = state.notifications[targetKey].some(
+    n => n.title === title && n.message === message && !n.read
+  );
+  if (existsRecent) return;
+
   const item = {
     id: 'n_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
     title,
@@ -224,6 +230,15 @@ function pushNotification(targetKey, title, message, type = 'info') {
   saveLocalNotifications();
 }
 
+// إرسال إشعار لعميل معين بدون تكرار (باستخدام أول مفتاح أساسي متاح له)
+function notifyCustomerOnce({ phone = '', customerId = '', name = '' }, title, message, type = 'info') {
+  const keys = getCustomerKeysForIdentifier({ phone, customerId, name });
+  const primaryKey = keys[0];
+  if (primaryKey) {
+    pushNotification(primaryKey, title, message, type);
+  }
+}
+
 function showInAppBanner(title, message, type = 'success') {
   state.inAppBanner = { title, message, type };
   render();
@@ -234,6 +249,7 @@ function dismissInAppBanner() {
   render();
 }
 
+// تجميع الإشعارات الخاصة بالمستخدم الحالي بدون تكرار نهائياً
 function getMyNotifications() {
   if (!state.profile) return [];
   const keys = ['staff_all', ...getCustomerKeysForIdentifier({
@@ -242,13 +258,17 @@ function getMyNotifications() {
     name: state.profile.full_name
   })];
   const list = [];
-  const seen = new Set();
+  const seenIds = new Set();
+  const seenContent = new Set();
+
   for (const k of keys) {
     if (k === 'staff_all' && !isStaff()) continue;
     const arr = state.notifications[k] || [];
     for (const item of arr) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
+      const contentKey = `${item.title}||${item.message}`;
+      if (!seenIds.has(item.id) && !seenContent.has(contentKey)) {
+        seenIds.add(item.id);
+        seenContent.add(contentKey);
         list.push(item);
       }
     }
@@ -463,10 +483,10 @@ function toggleHour(h) {
   render();
 }
 
-function buildAdminWhatsAppUrl({ customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
+function buildAdminWhatsAppUrl({ titleText = 'إشعار حجز جديد للأدمن / المدير', customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
   const cleanAdminWa = String(state.settings.whatsapp || '').replace(/\D/g, '');
   if (!cleanAdminWa) return '';
-  const msg = `*إشعار حجز جديد للأدمن / المدير*
+  const msg = `*${titleText}*
 العميل: ${customerName}
 الموبايل: ${customerPhone || '-'}
 التاريخ: ${dateStr}
@@ -541,15 +561,19 @@ async function confirmBooking() {
   }
 
   const rangesStr = fmtRanges(sorted);
-  const custKeys = getCustomerKeysForIdentifier({
-    phone: state.profile.phone,
-    customerId: state.user.id,
-    name: state.profile.full_name
-  });
-  for (const k of custKeys) {
-    pushNotification(k, 'تأكيد حجزك ✅', `تم تأكيد حجزك يوم ${state.selectedDate} في ${rangesStr} بإجمالي ${total} ج.`, 'success');
-  }
-  pushNotification('staff_all', 'حجز جديد بالملعب 🔔', `حجز ${state.profile.full_name} يوم ${state.selectedDate} (${rangesStr}) — مدفوع ${paidNow} ج.`, 'booking');
+  // إشعار واحد للعميل وإشعار واحد للإدارة بدون تكرار
+  notifyCustomerOnce(
+    { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
+    'تأكيد حجزك ✅',
+    `تم تأكيد حجزك يوم ${state.selectedDate} في ${rangesStr} بإجمالي ${total} ج.`,
+    'success'
+  );
+  pushNotification(
+    'staff_all',
+    'حجز جديد بالملعب 🔔',
+    `حجز ${state.profile.full_name} يوم ${state.selectedDate} (${rangesStr}) — مدفوع ${paidNow} ج.`,
+    'booking'
+  );
 
   state.selectedHours = [];
   await refreshDayData();
@@ -557,6 +581,7 @@ async function confirmBooking() {
   showInAppBanner('تم تأكيد الحجز وإرسال الإشعار ✅', `تم تسجيل الحجز وإرسال رسالة واتساب للأدمن والمدير (${rangesStr}).`, 'success');
 
   sendAdminWhatsAppNotification({
+    titleText: 'إشعار حجز جديد للأدمن / المدير',
     customerName: state.profile.full_name,
     customerPhone: state.profile.phone || '-',
     dateStr: state.selectedDate,
@@ -572,10 +597,28 @@ async function confirmBooking() {
 
 async function cancelMyBooking(id) {
   if (!confirm('هل تريد إلغاء هذا الحجز؟')) return;
+  const target = state.myBookings.find(b => b.id === id);
   const { error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id);
   if (error) return alert('لا يمكن إلغاء حجوزات اليوم الحالي أو السابقة: ' + error.message);
+
+  const dateStr = target?.booking_date || state.selectedDate;
+  const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
+
+  notifyCustomerOnce(
+    { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
+    'إلغاء حجز ❌',
+    `تم إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+    'cancel'
+  );
+  pushNotification(
+    'staff_all',
+    'إلغاء حجز من العميل ❌',
+    `ألغى ${state.profile.full_name} حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+    'cancel'
+  );
+
   await refreshDayData();
-  render();
+  showInAppBanner('تم إلغاء الحجز وإرسال الإشعار ❌', `تم إلغاء الحجز وإشعار الإدارة (${dateStr}${hourStr ? ` • ${hourStr}` : ''}).`, 'cancel');
 }
 
 // ================= عمليات الإدارة والتحكم في المستخدمين =================
@@ -679,16 +722,25 @@ async function submitStaffManualOrRegisteredBooking(e) {
   if (error) return alert('خطأ في تسجيل الحجز: ' + error.message);
 
   const hourRange = `${fmtHour(h)} – ${fmtHour(h + 1)}`;
-  for (const k of perkKeys) {
-    pushNotification(k, 'تأكيد حجز جديد ✅', `تم تسجيل حجزك يوم ${state.selectedDate} في ${hourRange} بقيمة ${finalPrice} ج.`, 'success');
-  }
-  pushNotification('staff_all', 'حجز جديد بالملعب 🔔', `تم تسجيل حجز للعميل ${cName} يوم ${state.selectedDate} (${hourRange}) — مدفوع ${paid} ج.`, 'booking');
+  notifyCustomerOnce(
+    { phone: cPhone, customerId: cId, name: cName },
+    'تأكيد حجز جديد ✅',
+    `تم تسجيل حجزك يوم ${state.selectedDate} في ${hourRange} بقيمة ${finalPrice} ج.`,
+    'success'
+  );
+  pushNotification(
+    'staff_all',
+    'حجز جديد بالملعب 🔔',
+    `تم تسجيل حجز للعميل ${cName} يوم ${state.selectedDate} (${hourRange}) — مدفوع ${paid} ج.`,
+    'booking'
+  );
 
   state.staffAddHour = null;
   await refreshDayData();
   showInAppBanner('تم تسجيل الحجز وإرسال الإشعار ✅', `تم حجز ${hourRange} للعميل ${cName} وإرسال إشعار واتساب للإدارة.`, 'success');
 
   sendAdminWhatsAppNotification({
+    titleText: 'إشعار حجز جديد للأدمن / المدير',
     customerName: cName,
     customerPhone: cPhone || '-',
     dateStr: state.selectedDate,
@@ -714,10 +766,45 @@ async function staffCollectRemaining(booking) {
 
 async function staffCancelBooking(id) {
   if (!confirm('إلغاء هذا الحجز وإتاحة الساعة؟')) return;
+  const target = state.allBookings.find(b => b.id === id);
   const { error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id);
   if (error) return alert(error.message);
+
+  const cName = target?.customer_name || 'عميل';
+  const cPhone = target?.customer_phone || '-';
+  const cId = target?.customer_id || '';
+  const dateStr = target?.booking_date || state.selectedDate;
+  const hourRange = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
+
+  notifyCustomerOnce(
+    { phone: cPhone, customerId: cId, name: cName },
+    'إلغاء حجز ❌',
+    `تم إلغاء حجزك يوم ${dateStr}${hourRange ? ` (${hourRange})` : ''} من قبل الإدارة.`,
+    'cancel'
+  );
+  pushNotification(
+    'staff_all',
+    'تم إلغاء حجز وإتاحة الساعة ❌',
+    `تم إلغاء حجز ${cName} يوم ${dateStr}${hourRange ? ` (${hourRange})` : ''}.`,
+    'cancel'
+  );
+
   await refreshDayData();
-  render();
+  showInAppBanner('تم إلغاء الحجز وإرسال الإشعار ❌', `تم إلغاء حجز ${cName} وإرسال إشعار واتساب للإدارة.`, 'cancel');
+
+  sendAdminWhatsAppNotification({
+    titleText: 'إشعار إلغاء حجز للأدمن / المدير',
+    customerName: cName,
+    customerPhone: cPhone,
+    dateStr,
+    rangesStr: hourRange || '-',
+    total: Number(target?.price || 0),
+    paidNow: 0,
+    remaining: 0,
+    payLabel: 'حجز ملغي ❌',
+    payMethod: 'إلغاء حجز',
+    ref: state.profile?.full_name || 'الإدارة'
+  });
 }
 
 async function toggleBlockHour(h, existingBlock) {
@@ -918,13 +1005,6 @@ async function applyVipPerks(customerObj) {
 
   saveLocalPerks();
 
-  const keysToNotify = getCustomerKeysForIdentifier({
-    phone: customerObj.phone,
-    customerId: customerObj.customer_id,
-    name: customerObj.name
-  });
-  if (!keysToNotify.includes(customerObj.key)) keysToNotify.push(customerObj.key);
-
   const parts = [];
   if (disc > 0) parts.push(`خصم ${disc}% (${scope === 'current' ? 'على الحجز الحالي' : 'على الحجز القادم'})`);
   if (gift > 0) parts.push(`إضافة ${gift} ساعة مجانية`);
@@ -932,14 +1012,38 @@ async function applyVipPerks(customerObj) {
     ? `تم منحك ${parts.join(' و ')} على حسابك. إجمالي الساعات المهداة: ${updated.gift_hours} ساعة.`
     : `تم تحديث امتيازات حسابك (الخصم: ${updated.discount_percent}% • الساعات المهداة: ${updated.gift_hours} ساعة).`;
 
-  for (const k of keysToNotify) {
-    pushNotification(k, 'مكافأة جديدة على حسابك ⭐', notifMsg, 'vip');
-  }
+  // إشعار واحد للعميل وإشعار واحد للإدارة بدون تكرار
+  notifyCustomerOnce(
+    { phone: customerObj.phone, customerId: customerObj.customer_id, name: customerObj.name },
+    'مكافأة جديدة على حسابك ⭐',
+    notifMsg,
+    'vip'
+  );
+  pushNotification(
+    'staff_all',
+    'تحديث امتيازات عميل مميز ⭐',
+    `تم تطبيق (${parts.length ? parts.join(' + ') : `خصم ${disc}% • هدية ${gift}`}) للعميل ${customerObj.name}.`,
+    'vip'
+  );
 
   state.vipDiscountPercent = updated.discount_percent;
   state.vipGiftHours = 0;
 
   showInAppBanner('تم إرسال الإشعار وتطبيق الامتيازات ⭐', `تم تحديث حساب ${customerObj.name} وإظهار إشعار المكافأة له.`, 'vip');
+
+  sendAdminWhatsAppNotification({
+    titleText: 'إشعار مكافأة وخصم لعميل مميز ⭐',
+    customerName: customerObj.name,
+    customerPhone: customerObj.phone || '-',
+    dateStr: state.selectedDate,
+    rangesStr: parts.length ? parts.join(' • ') : `خصم ${disc}%`,
+    total: 0,
+    paidNow: 0,
+    remaining: 0,
+    payLabel: `ساعات هدية: ${updated.gift_hours} ساعة`,
+    payMethod: 'امتيازات VIP',
+    ref: state.profile?.full_name || 'الإدارة'
+  });
 }
 
 function selectCustomerForVip(key) {
@@ -1082,7 +1186,7 @@ function renderNotificationsBox() {
       </div>
       <div class="space-y-1.5 max-h-40 overflow-y-auto">
         ${notifs.slice(0, 6).map(n => `
-          <div class="p-2.5 rounded-xl border text-xs ${n.type === 'vip' ? 'bg-amber-50 border-amber-200' : n.type === 'booking' ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'} ${!n.read ? 'ring-1 ring-amber-400' : ''}">
+          <div class="p-2.5 rounded-xl border text-xs ${n.type === 'vip' ? 'bg-amber-50 border-amber-200' : n.type === 'cancel' ? 'bg-rose-50 border-rose-200' : n.type === 'booking' ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'} ${!n.read ? 'ring-1 ring-amber-400' : ''}">
             <div class="flex justify-between items-center font-bold text-slate-900">
               <span>${n.title}</span>
               <span class="text-[10px] text-slate-400">${n.created_at || ''}</span>
@@ -1770,6 +1874,8 @@ function renderInAppBanner() {
   const b = state.inAppBanner;
   const colorClass = b.type === 'vip'
     ? 'bg-amber-400 text-slate-950 border-amber-300'
+    : b.type === 'cancel'
+    ? 'bg-rose-600 text-white border-rose-500'
     : 'bg-emerald-600 text-white border-emerald-500';
 
   return `
