@@ -65,7 +65,9 @@ const state = {
   vipGiftHours: 0, // ساعات مجانية مهداة للعملاء المميزين
   vipTargetKey: '', // مفتاح العميل المحدد
   vipPerks: {}, // امتيازات العملاء المميزين
-  staffAddHour: null, // الساعة المفتوح لها نافذة إضافة حجز (يدوي أو من العملاء المسجلين)
+  notifications: {}, // إشعارات العملاء والإدارة داخل التطبيق
+  inAppBanner: null, // إشعار فوري منبثق داخل التطبيق
+  staffAddHour: null,
   staffAddMode: 'registered', // registered | manual
   staffSelectedCustomerId: '',
   staffCustomerName: '',
@@ -176,12 +178,18 @@ function isAdmin() {
   return state.profile && state.profile.role === 'admin';
 }
 
-function loadLocalPerks() {
+function loadLocalData() {
   try {
-    const raw = localStorage.getItem('fathalla_padel_vip_perks');
-    if (raw) state.vipPerks = JSON.parse(raw) || {};
+    const rawPerks = localStorage.getItem('fathalla_padel_vip_perks');
+    if (rawPerks) state.vipPerks = JSON.parse(rawPerks) || {};
   } catch (_) {
     state.vipPerks = {};
+  }
+  try {
+    const rawNotif = localStorage.getItem('fathalla_padel_notifications');
+    if (rawNotif) state.notifications = JSON.parse(rawNotif) || {};
+  } catch (_) {
+    state.notifications = {};
   }
 }
 
@@ -191,9 +199,81 @@ function saveLocalPerks() {
   } catch (_) {}
 }
 
+function saveLocalNotifications() {
+  try {
+    localStorage.setItem('fathalla_padel_notifications', JSON.stringify(state.notifications));
+  } catch (_) {}
+}
+
+function pushNotification(targetKey, title, message, type = 'info') {
+  if (!targetKey) return;
+  if (!Array.isArray(state.notifications[targetKey])) {
+    state.notifications[targetKey] = [];
+  }
+  const item = {
+    id: 'n_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    title,
+    message,
+    type,
+    created_at: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+    read: false
+  };
+  state.notifications[targetKey].unshift(item);
+  state.notifications[targetKey] = state.notifications[targetKey].slice(0, 25);
+  saveLocalNotifications();
+}
+
+function showInAppBanner(title, message, type = 'success') {
+  state.inAppBanner = { title, message, type };
+  render();
+}
+
+function dismissInAppBanner() {
+  state.inAppBanner = null;
+  render();
+}
+
+function getMyNotifications() {
+  if (!state.profile) return [];
+  const keys = ['staff_all', ...getCustomerKeysForIdentifier({
+    phone: state.profile.phone,
+    customerId: state.user?.id || state.profile.id,
+    name: state.profile.full_name
+  })];
+  const list = [];
+  const seen = new Set();
+  for (const k of keys) {
+    if (k === 'staff_all' && !isStaff()) continue;
+    const arr = state.notifications[k] || [];
+    for (const item of arr) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+  }
+  return list;
+}
+
+function markAllNotificationsRead() {
+  if (!state.profile) return;
+  const keys = ['staff_all', ...getCustomerKeysForIdentifier({
+    phone: state.profile.phone,
+    customerId: state.user?.id || state.profile.id,
+    name: state.profile.full_name
+  })];
+  for (const k of keys) {
+    if (Array.isArray(state.notifications[k])) {
+      state.notifications[k].forEach(n => { n.read = true; });
+    }
+  }
+  saveLocalNotifications();
+  render();
+}
+
 // ================= تحميل البيانات من SUPABASE =================
 async function initApp() {
-  loadLocalPerks();
+  loadLocalData();
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (session?.user) {
@@ -232,6 +312,15 @@ async function loadProfileAndData() {
   }
 
   await refreshDayData();
+
+  const unread = getMyNotifications().filter(n => !n.read);
+  if (unread.length && !state.inAppBanner) {
+    state.inAppBanner = {
+      title: unread[0].title,
+      message: unread[0].message,
+      type: unread[0].type || 'info'
+    };
+  }
 }
 
 async function refreshDayData() {
@@ -359,17 +448,36 @@ async function logout() {
   state.user = null;
   state.profile = null;
   state.selectedHours = [];
+  state.inAppBanner = null;
   state.activeTab = 'book';
   state.authMode = 'customer_login';
   render();
 }
 
-// ================= عمليات الحجز والدفع =================
+// ================= عمليات الحجز والدفع والإشعارات =================
 function toggleHour(h) {
   const idx = state.selectedHours.indexOf(h);
   if (idx >= 0) state.selectedHours.splice(idx, 1);
   else state.selectedHours.push(h);
   render();
+}
+
+function sendAdminWhatsAppNotification({ customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
+  const cleanAdminWa = String(state.settings.whatsapp || '').replace(/\D/g, '');
+  if (!cleanAdminWa) return;
+  const msg = `*إشعار حجز جديد للأدمن / المدير* 🔔🎾
+العميل: ${customerName}
+الموبايل: ${customerPhone || '-'}
+التاريخ: ${dateStr}
+الميعاد: ${rangesStr}
+الإجمالي: ${total} ج
+نوع السداد: ${payLabel}
+المدفوع الآن: ${paidNow} ج
+المتبقي: ${remaining} ج
+وسيلة الدفع: ${payMethod} (مرجع: ${ref || '-'})`;
+
+  const waUrl = `https://wa.me/${cleanAdminWa}?text=${encodeURIComponent(msg)}`;
+  window.open(waUrl, '_blank');
 }
 
 async function confirmBooking() {
@@ -419,24 +527,34 @@ async function confirmBooking() {
     return;
   }
 
-  const msg = `*حجز ملعب بادل جديد* 🎾
-الاسم: ${state.profile.full_name}
-الموبايل: ${state.profile.phone || '-'}
-اليوم: ${state.selectedDate}
-الميعاد: ${fmtRanges(sorted)}
-الإجمالي: ${total} ج${hasDisc ? ` (بعد خصم ${perk.discount_percent}%)` : ''}
-نوع السداد: ${payLabel}
-المدفوع الآن: ${paidNow} ج
-المتبقي في الملعب: ${remaining} ج
-طريقة الدفع: ${state.payMethod} (مرجع: ${ref})`;
+  const rangesStr = fmtRanges(sorted);
+  const custKeys = getCustomerKeysForIdentifier({
+    phone: state.profile.phone,
+    customerId: state.user.id,
+    name: state.profile.full_name
+  });
+  for (const k of custKeys) {
+    pushNotification(k, 'تأكيد حجزك ✅', `تم تأكيد حجزك يوم ${state.selectedDate} في ${rangesStr} بإجمالي ${total} ج.`, 'success');
+  }
+  pushNotification('staff_all', 'حجز جديد بالملعب 🔔', `حجز ${state.profile.full_name} يوم ${state.selectedDate} (${rangesStr}) — مدفوع ${paidNow} ج.`, 'booking');
 
   state.selectedHours = [];
   await refreshDayData();
   state.activeTab = 'my';
-  render();
+  showInAppBanner('تم تأكيد الحجز وإرسال الإشعار ✅', `تم تسجيل الحجز وإرسال رسالة واتساب للأدمن والمدير (${rangesStr}).`, 'success');
 
-  const waUrl = `https://wa.me/${state.settings.whatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
-  window.open(waUrl, '_blank');
+  sendAdminWhatsAppNotification({
+    customerName: state.profile.full_name,
+    customerPhone: state.profile.phone || '-',
+    dateStr: state.selectedDate,
+    rangesStr,
+    total,
+    paidNow,
+    remaining,
+    payLabel,
+    payMethod: state.payMethod,
+    ref
+  });
 }
 
 async function cancelMyBooking(id) {
@@ -547,9 +665,28 @@ async function submitStaffManualOrRegisteredBooking(e) {
   });
   if (error) return alert('خطأ في تسجيل الحجز: ' + error.message);
 
+  const hourRange = `${fmtHour(h)} – ${fmtHour(h + 1)}`;
+  for (const k of perkKeys) {
+    pushNotification(k, 'تأكيد حجز جديد ✅', `تم تسجيل حجزك يوم ${state.selectedDate} في ${hourRange} بقيمة ${finalPrice} ج.`, 'success');
+  }
+  pushNotification('staff_all', 'حجز جديد بالملعب 🔔', `تم تسجيل حجز للعميل ${cName} يوم ${state.selectedDate} (${hourRange}) — مدفوع ${paid} ج.`, 'booking');
+
   state.staffAddHour = null;
   await refreshDayData();
-  render();
+  showInAppBanner('تم تسجيل الحجز وإرسال الإشعار ✅', `تم حجز ${hourRange} للعميل ${cName} وإرسال إشعار واتساب للإدارة.`, 'success');
+
+  sendAdminWhatsAppNotification({
+    customerName: cName,
+    customerPhone: cPhone || '-',
+    dateStr: state.selectedDate,
+    rangesStr: hourRange,
+    total: finalPrice,
+    paidNow: paid,
+    remaining: Math.max(0, finalPrice - paid),
+    payLabel: noteParts.join(' • '),
+    payMethod: state.staffAddMode === 'registered' ? 'حساب مسجل' : 'حجز يدوي',
+    ref: state.profile?.full_name || 'الإدارة'
+  });
 }
 
 async function staffCollectRemaining(booking) {
@@ -734,7 +871,6 @@ async function applyVipPerks(customerObj) {
 
   state.vipPerks[customerObj.key] = updated;
 
-  // تطبيق الخصم فوراً على الحجز الحالي إذا اختار الأدمن "الحجز الحالي"
   let updatedCurrentCount = 0;
   if (scope === 'current' && disc > 0) {
     const cleanPhone = normalizePhone(customerObj.phone);
@@ -768,15 +904,29 @@ async function applyVipPerks(customerObj) {
   }
 
   saveLocalPerks();
+
+  const keysToNotify = getCustomerKeysForIdentifier({
+    phone: customerObj.phone,
+    customerId: customerObj.customer_id,
+    name: customerObj.name
+  });
+  if (!keysToNotify.includes(customerObj.key)) keysToNotify.push(customerObj.key);
+
+  const parts = [];
+  if (disc > 0) parts.push(`خصم ${disc}% (${scope === 'current' ? 'على الحجز الحالي' : 'على الحجز القادم'})`);
+  if (gift > 0) parts.push(`إضافة ${gift} ساعة مجانية`);
+  const notifMsg = parts.length
+    ? `تم منحك ${parts.join(' و ')} على حسابك. إجمالي الساعات المهداة: ${updated.gift_hours} ساعة.`
+    : `تم تحديث امتيازات حسابك (الخصم: ${updated.discount_percent}% • الساعات المهداة: ${updated.gift_hours} ساعة).`;
+
+  for (const k of keysToNotify) {
+    pushNotification(k, 'مكافأة جديدة على حسابك ⭐', notifMsg, 'vip');
+  }
+
   state.vipDiscountPercent = updated.discount_percent;
   state.vipGiftHours = 0;
 
-  const scopeLabel = scope === 'current' ? 'الحجز الحالي (وتم تطبيقه فوراً)' : 'الحجز القادم تلقائياً';
-  alert(`تم حفظ امتيازات العميل (${customerObj.name}) ✅
-الخصم: ${updated.discount_percent}% (${scopeLabel})${updatedCurrentCount > 0 ? `
-تم تحديث ${updatedCurrentCount} حجز حالي` : ''}
-إجمالي الساعات المهداة: ${updated.gift_hours} ساعة`);
-  render();
+  showInAppBanner('تم إرسال الإشعار وتطبيق الامتيازات ⭐', `تم تحديث حساب ${customerObj.name} وإظهار إشعار المكافأة له.`, 'vip');
 }
 
 function selectCustomerForVip(key) {
@@ -899,6 +1049,39 @@ function renderAuth() {
   `;
 }
 
+function renderNotificationsBox() {
+  const notifs = getMyNotifications();
+  if (!notifs.length) return '';
+  const unreadCount = notifs.filter(n => !n.read).length;
+
+  return `
+    <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+      <div class="flex justify-between items-center">
+        <div class="font-extrabold text-xs text-slate-800 flex items-center gap-1.5">
+          <span>🔔 إشعارات الحساب</span>
+          ${unreadCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">${unreadCount} جديد</span>` : ''}
+        </div>
+        ${unreadCount > 0 ? `
+          <button type="button" onclick="markAllNotificationsRead()" class="text-[11px] font-bold text-blue-600 underline">
+            تحديد الكل كمقروء
+          </button>
+        ` : ''}
+      </div>
+      <div class="space-y-1.5 max-h-40 overflow-y-auto">
+        ${notifs.slice(0, 6).map(n => `
+          <div class="p-2.5 rounded-xl border text-xs ${n.type === 'vip' ? 'bg-amber-50 border-amber-200' : n.type === 'booking' ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'} ${!n.read ? 'ring-1 ring-amber-400' : ''}">
+            <div class="flex justify-between items-center font-bold text-slate-900">
+              <span>${n.title}</span>
+              <span class="text-[10px] text-slate-400">${n.created_at || ''}</span>
+            </div>
+            <div class="text-[11px] text-slate-600 mt-0.5">${n.message}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderCustomerBooking() {
   const hours = [];
   for (let h = Number(state.settings.opening_hour); h < Number(state.settings.closing_hour); h++) {
@@ -911,6 +1094,8 @@ function renderCustomerBooking() {
 
   return `
     <div class="p-4 space-y-4">
+      ${renderNotificationsBox()}
+
       ${(activeDisc > 0 || giftHrs > 0) ? `
         <div class="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex justify-between items-center">
           <div>
@@ -1023,7 +1208,7 @@ function renderCustomerBooking() {
 
           <button onclick="confirmBooking()"
             class="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm">
-            تأكيد الحجز وإرسال إيصال واتساب 📲
+            تأكيد الحجز وإرسال واتساب للإدارة 📲
           </button>
         </div>
       ` : ''}
@@ -1035,6 +1220,7 @@ function renderMyBookings() {
   const today = new Date().toISOString().split('T')[0];
   return `
     <div class="p-4 space-y-3">
+      ${renderNotificationsBox()}
       <h2 class="font-extrabold text-base text-slate-800">حجوزاتي السابقة والقادمة</h2>
       ${!state.myBookings.length ? `<div class="text-center text-slate-400 py-10 text-sm">لا توجد حجوزات مسجلة حتى الآن</div>` : ''}
       ${state.myBookings.map(b => {
@@ -1179,7 +1365,7 @@ function renderStaffBookingModal() {
 
           <button type="submit"
             class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow">
-            تأكيد وإضافة الحجز ✅
+            تأكيد وإضافة الحجز وإرسال واتساب ✅
           </button>
         </form>
       </div>
@@ -1196,6 +1382,8 @@ function renderAdminSchedule() {
 
   return `
     <div class="p-4 space-y-4">
+      ${renderNotificationsBox()}
+
       <div class="bg-slate-900 text-white p-3.5 rounded-2xl flex justify-between items-center">
         <div>
           <div class="text-[11px] text-slate-400">جدول تشغيل اليوم</div>
@@ -1551,7 +1739,7 @@ function renderAdminReports() {
           <button type="button"
             onclick='applyVipPerks(${JSON.stringify(selectedCustomer)})'
             class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs">
-            حفظ وتطبيق الخصم والساعات الآن ✅
+            حفظ وتطبيق الخصم والساعات وإرسال إشعار ✅
           </button>
         </div>
       ` : ''}
@@ -1560,6 +1748,24 @@ function renderAdminReports() {
         <span>عدد الساعات المؤكدة: <b>${filtered.length} ساعة</b></span>
         <span>إجمالي العملاء: <b>${customers.length}</b></span>
       </div>
+    </div>
+  `;
+}
+
+function renderInAppBanner() {
+  if (!state.inAppBanner) return '';
+  const b = state.inAppBanner;
+  const colorClass = b.type === 'vip'
+    ? 'bg-amber-400 text-slate-950 border-amber-300'
+    : 'bg-emerald-600 text-white border-emerald-500';
+
+  return `
+    <div class="mx-3 mt-3 p-3 rounded-2xl border shadow-lg flex justify-between items-start gap-2 ${colorClass} z-30">
+      <div class="text-xs">
+        <div class="font-extrabold">${b.title}</div>
+        <div class="text-[11px] mt-0.5 opacity-95">${b.message}</div>
+      </div>
+      <button type="button" onclick="dismissInAppBanner()" class="text-xs font-extrabold px-2 py-0.5 rounded-lg bg-black/15">✕</button>
     </div>
   `;
 }
@@ -1589,6 +1795,8 @@ function render() {
         خروج
       </button>
     </div>
+
+    ${renderInAppBanner()}
 
     <div class="flex-1 overflow-y-auto">${content}</div>
 
