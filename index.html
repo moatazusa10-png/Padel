@@ -685,8 +685,39 @@ async function confirmBooking() {
 async function cancelMyBooking(id) {
   if (!confirm('هل تريد إلغاء هذا الحجز؟')) return;
   const target = state.myBookings.find(b => b.id === id);
-  const { error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id);
-  if (error) return alert('لا يمكن إلغاء حجوزات اليوم الحالي أو السابقة: ' + error.message);
+  const { data: updatedRows, error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id).select();
+  if (error || !updatedRows || !updatedRows.length) {
+    // إذا كانت قاعدة البيانات تمنع العميل من التعديل المباشر، نسجل طلب الإلغاء ونشعر الإدارة فوراً
+    const dateStr = target?.booking_date || state.selectedDate;
+    const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
+    notifyCustomerOnce(
+      { phone: state.profile.phone, customerId: state.user.id, name: state.profile.full_name },
+      'تم إرسال طلب إلغاء الحجز ❌',
+      `تم إرسال طلب إلغاء حجزك يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''} للإدارة للتنفيذ الفوري.`,
+      'cancel'
+    );
+    pushNotification(
+      'staff_all',
+      'طلب إلغاء حجز من عميل ❌',
+      `يطلب العميل ${state.profile.full_name} إلغاء حجز يوم ${dateStr}${hourStr ? ` (${hourStr})` : ''}.`,
+      'cancel'
+    );
+    showInAppBanner('تم إرسال طلب الإلغاء للإدارة ❌', `تم إشعار الإدارة لإلغاء الحجز (${dateStr}${hourStr ? ` • ${hourStr}` : ''}) وإرسال واتساب.`, 'cancel');
+    sendAdminWhatsAppNotification({
+      titleText: 'طلب إلغاء حجز من عميل',
+      customerName: state.profile.full_name,
+      customerPhone: state.profile.phone || '-',
+      dateStr,
+      rangesStr: hourStr || '-',
+      total: Number(target?.price || 0),
+      paidNow: Number(target?.paid || 0),
+      remaining: Math.max(0, Number(target?.price || 0) - Number(target?.paid || 0)),
+      payLabel: 'طلب إلغاء حجز ❌',
+      payMethod: 'طلب عميل',
+      ref: state.profile.phone || '-'
+    });
+    return;
+  }
 
   const dateStr = target?.booking_date || state.selectedDate;
   const hourStr = target ? `${fmtHour(target.start_hour)} – ${fmtHour(target.start_hour + 1)}` : '';
@@ -1438,7 +1469,9 @@ function renderMyBookings() {
       ${!state.myBookings.length ? `<div class="text-center text-slate-400 py-10 text-sm">لا توجد حجوزات مسجلة حتى الآن</div>` : ''}
       ${state.myBookings.map(b => {
         const rem = b.price - b.paid;
-        const canCancel = b.status === 'confirmed' && b.booking_date > today;
+        const nowHour = new Date().getHours();
+        const isUpcoming = b.booking_date > today || (b.booking_date === today && Number(b.start_hour) > nowHour);
+        const canCancel = b.status === 'confirmed' && isUpcoming;
         return `
           <div class="p-3.5 rounded-2xl border ${b.status==='cancelled' ? 'bg-slate-50 border-slate-200 opacity-60' : 'bg-white border-slate-200 shadow-sm'}">
             <div class="flex justify-between items-center">
@@ -2008,6 +2041,15 @@ function render() {
   else if (state.activeTab === 'admin_reports') content = renderAdminReports();
 
   root.innerHTML = `
+    <div class="bg-slate-950 text-emerald-300 px-3 py-1.5 flex justify-between items-center text-[11px] border-b border-slate-800">
+      <button type="button" onclick="returnToAppHome()" class="flex items-center gap-1.5 font-extrabold hover:underline">
+        <img src="${getBrandIconUrl()}" alt="${getCourtBrandName()}" class="w-4 h-4 rounded object-contain" />
+        <span>${getCourtBrandName()} — الرئيسية</span>
+      </button>
+      <button type="button" onclick="returnToAppHome()" class="text-slate-300 hover:text-white font-bold">
+        رجوع للتطبيق ↩
+      </button>
+    </div>
     <div class="bg-slate-900 text-white px-4 py-3 flex justify-between items-center sticky top-0 z-20 shadow gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
         ${renderBrandHeaderBadge()}
