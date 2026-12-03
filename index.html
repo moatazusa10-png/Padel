@@ -59,6 +59,11 @@ const state = {
   payType: 'deposit', // deposit | full
   payMethod: 'فودافون كاش',
   payRef: '',
+  reportFilter: 'all', // all | month | today
+  vipDiscountPercent: 0, // خصم للعملاء المميزين (0 - 90)
+  vipGiftHours: 0, // ساعات مجانية مهداة للعملاء المميزين
+  vipTargetKey: '', // مفتاح العميل المحدد
+  vipPerks: {}, // تخزين محلي مؤقت للامتيازات المضافة لكل عميل مميز
   loading: false
 };
 
@@ -117,8 +122,24 @@ function isAdmin() {
   return state.profile && state.profile.role === 'admin';
 }
 
+function loadLocalPerks() {
+  try {
+    const raw = localStorage.getItem('fathalla_padel_vip_perks');
+    if (raw) state.vipPerks = JSON.parse(raw) || {};
+  } catch (_) {
+    state.vipPerks = {};
+  }
+}
+
+function saveLocalPerks() {
+  try {
+    localStorage.setItem('fathalla_padel_vip_perks', JSON.stringify(state.vipPerks));
+  } catch (_) {}
+}
+
 // ================= تحميل البيانات من SUPABASE =================
 async function initApp() {
+  loadLocalPerks();
   try {
     const { data: { session } } = await sb.auth.getSession();
     if (session?.user) {
@@ -164,7 +185,6 @@ async function refreshDayData() {
   const d = state.selectedDate;
   const cid = state.court.id;
 
-  // 1. جلب المواعيد المحجوزة
   const { data: busy } = await sb.rpc('get_busy_slots', {
     p_court_id: cid,
     p_from: d,
@@ -172,14 +192,12 @@ async function refreshDayData() {
   });
   state.busySlots = busy || [];
 
-  // 2. جلب الساعات المحظورة
   const { data: blocks } = await sb.from('slot_blocks')
     .select('*')
     .eq('court_id', cid)
     .eq('booking_date', d);
   state.blockedSlots = blocks || [];
 
-  // 3. حجوزات العميل أو حجوزات الإدارة
   if (isStaff()) {
     const { data: allB } = await sb.from('bookings')
       .select('*')
@@ -508,6 +526,94 @@ async function adminResetUserPassword(profile) {
   }
 
   alert('تم تعيين كلمة السر الجديدة للمستخدم بنجاح ✅');
+}
+
+// ================= تحليلات العملاء والامتيازات المميزة =================
+function getFilteredBookingsForReport() {
+  const confirmed = state.allBookings.filter(b => b.status === 'confirmed');
+  if (state.reportFilter === 'today') {
+    return confirmed.filter(b => b.booking_date === state.selectedDate);
+  }
+  if (state.reportFilter === 'month') {
+    const prefix = (state.selectedDate || new Date().toISOString().split('T')[0]).slice(0, 7);
+    return confirmed.filter(b => String(b.booking_date || '').startsWith(prefix));
+  }
+  return confirmed;
+}
+
+function buildCustomerAnalytics(bookingsList) {
+  const map = new Map();
+
+  for (const b of bookingsList) {
+    const cleanPhone = String(b.customer_phone || '').replace(/\D/g, '');
+    const cleanName = String(b.customer_name || 'عميل بدون اسم').trim() || 'عميل بدون اسم';
+    const key = cleanPhone ? `phone:${cleanPhone}` : (b.customer_id ? `uid:${b.customer_id}` : `name:${cleanName}`);
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        name: cleanName,
+        phone: b.customer_phone || '-',
+        hoursCount: 0,
+        bookingsCount: 0,
+        totalSpent: 0,
+        totalPaid: 0,
+        lastDate: b.booking_date || ''
+      });
+    }
+
+    const entry = map.get(key);
+    entry.hoursCount += 1;
+    entry.bookingsCount += 1;
+    entry.totalSpent += Number(b.price || 0);
+    entry.totalPaid += Number(b.paid || 0);
+    if (b.booking_date && b.booking_date > entry.lastDate) {
+      entry.lastDate = b.booking_date;
+      if (b.customer_name) entry.name = cleanName;
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.hoursCount !== a.hoursCount) return b.hoursCount - a.hoursCount;
+    return b.totalSpent - a.totalSpent;
+  });
+}
+
+function getCustomerPerk(key) {
+  return state.vipPerks[key] || { discount_percent: 0, gift_hours: 0, note: '' };
+}
+
+async function applyVipPerks(customerObj) {
+  if (!customerObj || !customerObj.key) return alert('اختر عميلاً أولاً');
+  const disc = Math.min(90, Math.max(0, Number(state.vipDiscountPercent || 0)));
+  const gift = Math.min(100, Math.max(0, Number(state.vipGiftHours || 0)));
+
+  const current = getCustomerPerk(customerObj.key);
+  const updated = {
+    discount_percent: disc,
+    gift_hours: Number(current.gift_hours || 0) + gift,
+    customer_name: customerObj.name,
+    phone: customerObj.phone,
+    updated_at: new Date().toISOString()
+  };
+
+  state.vipPerks[customerObj.key] = updated;
+  saveLocalPerks();
+
+  state.vipDiscountPercent = updated.discount_percent;
+  state.vipGiftHours = 0;
+  alert(`تم تحديث امتيازات العميل (${customerObj.name}) ✅
+الخصم الحالي: ${updated.discount_percent}%
+إجمالي الساعات المهداة: ${updated.gift_hours} ساعة`);
+  render();
+}
+
+function selectCustomerForVip(key) {
+  state.vipTargetKey = key;
+  const perk = getCustomerPerk(key);
+  state.vipDiscountPercent = Number(perk.discount_percent || 0);
+  state.vipGiftHours = 0;
+  render();
 }
 
 // ================= واجهات العرض =================
@@ -971,14 +1077,36 @@ function renderAdminUsers() {
 }
 
 function renderAdminReports() {
-  const confirmed = state.allBookings.filter(b => b.status === 'confirmed');
-  const totalRevenue = confirmed.reduce((s, b) => s + b.price, 0);
-  const totalCollected = confirmed.reduce((s, b) => s + b.paid, 0);
+  const filtered = getFilteredBookingsForReport();
+  const totalRevenue = filtered.reduce((s, b) => s + Number(b.price || 0), 0);
+  const totalCollected = filtered.reduce((s, b) => s + Number(b.paid || 0), 0);
   const totalPending = totalRevenue - totalCollected;
+
+  const customers = buildCustomerAnalytics(filtered);
+  const topCustomer = customers.length ? customers[0] : null;
+  const repeatCustomers = customers.filter(c => c.hoursCount >= 2 || c.bookingsCount >= 2);
+
+  const selectedCustomer = customers.find(c => c.key === state.vipTargetKey) || topCustomer || null;
+  if (selectedCustomer && state.vipTargetKey !== selectedCustomer.key) {
+    state.vipTargetKey = selectedCustomer.key;
+    const initPerk = getCustomerPerk(selectedCustomer.key);
+    state.vipDiscountPercent = Number(initPerk.discount_percent || 0);
+  }
 
   return `
     <div class="p-4 space-y-4">
-      <h2 class="font-extrabold text-base text-slate-800">ملخص الإيرادات والتحصيل</h2>
+      <div class="flex justify-between items-center">
+        <h2 class="font-extrabold text-base text-slate-800">التقارير والعملاء المميزين</h2>
+        <div class="flex gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold">
+          <button onclick="state.reportFilter='all';render()"
+            class="px-2.5 py-1 rounded-lg ${state.reportFilter==='all' ? 'bg-slate-900 text-white' : 'text-slate-600'}">الكل</button>
+          <button onclick="state.reportFilter='month';render()"
+            class="px-2.5 py-1 rounded-lg ${state.reportFilter==='month' ? 'bg-slate-900 text-white' : 'text-slate-600'}">الشهر</button>
+          <button onclick="state.reportFilter='today';render()"
+            class="px-2.5 py-1 rounded-lg ${state.reportFilter==='today' ? 'bg-slate-900 text-white' : 'text-slate-600'}">اليوم</button>
+        </div>
+      </div>
+
       <div class="grid grid-cols-3 gap-2 text-center">
         <div class="p-3 rounded-2xl bg-slate-900 text-white">
           <div class="text-[11px] text-slate-400">إجمالي الحجوزات</div>
@@ -994,8 +1122,108 @@ function renderAdminReports() {
         </div>
       </div>
 
-      <div class="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border">
-        عدد الساعات المؤكدة: <b>${confirmed.length} ساعة</b>
+      ${topCustomer ? `
+        <div class="p-3.5 rounded-2xl bg-gradient-to-l from-amber-500 to-amber-400 text-slate-950 shadow">
+          <div class="text-[11px] font-extrabold opacity-85">🏆 العميل الأكثر حجزاً</div>
+          <div class="flex justify-between items-center mt-1">
+            <div>
+              <div class="font-extrabold text-base">${topCustomer.name}</div>
+              <div class="text-xs font-semibold">${topCustomer.phone} • آخر حجز: ${topCustomer.lastDate || '-'}</div>
+            </div>
+            <div class="text-left">
+              <div class="font-extrabold text-lg">${topCustomer.hoursCount} ساعة</div>
+              <div class="text-xs font-bold">${topCustomer.totalSpent} ج</div>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="p-3.5 rounded-2xl bg-slate-50 border text-center text-xs text-slate-500">
+          لا توجد حجوزات مؤكدة ضمن الفترة المحددة بعد.
+        </div>
+      `}
+
+      <div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+        <div class="flex justify-between items-center">
+          <h3 class="font-extrabold text-sm text-slate-800">🔁 العملاء المتكررون (${repeatCustomers.length})</h3>
+          <span class="text-[11px] text-slate-400">ساعتان فأكثر</span>
+        </div>
+
+        ${!repeatCustomers.length ? `
+          <div class="text-xs text-slate-400 py-3 text-center">لا يوجد عملاء متكررون حتى الآن.</div>
+        ` : repeatCustomers.map((c, idx) => {
+          const perk = getCustomerPerk(c.key);
+          return `
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex justify-between items-center text-xs">
+              <div>
+                <div class="font-bold text-slate-900">#${idx + 1} ${c.name}</div>
+                <div class="text-slate-500">${c.phone} • إجمالي: <b>${c.totalSpent} ج</b></div>
+                ${(perk.discount_percent > 0 || perk.gift_hours > 0) ? `
+                  <div class="text-[11px] text-emerald-700 font-bold mt-0.5">
+                    ⭐ خصم ${perk.discount_percent}% • هدية ${perk.gift_hours} ساعة
+                  </div>
+                ` : ''}
+              </div>
+              <div class="text-left">
+                <div class="font-extrabold text-emerald-700">${c.hoursCount} ساعة</div>
+                <button onclick="selectCustomerForVip('${c.key}')"
+                  class="mt-1 px-2 py-1 rounded-lg bg-slate-900 text-amber-300 font-bold text-[11px]">
+                  تخصيص مكافأة
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      ${customers.length ? `
+        <div class="bg-slate-900 text-white rounded-2xl p-4 space-y-3 shadow">
+          <div class="font-extrabold text-sm text-amber-300">⭐ إضافة ساعات مهداة أو خصم للعملاء المميزين</div>
+
+          <div>
+            <label class="block text-xs text-slate-300 mb-1">اختر العميل</label>
+            <select onchange="selectCustomerForVip(this.value)"
+              class="w-full p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs font-bold outline-none">
+              ${customers.map(c => `
+                <option value="${c.key}" ${selectedCustomer && selectedCustomer.key === c.key ? 'selected' : ''}>
+                  ${c.name} (${c.hoursCount} ساعة — ${c.phone})
+                </option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <label class="block text-slate-300 mb-1">نسبة الخصم (%)</label>
+              <input type="number" min="0" max="90" value="${state.vipDiscountPercent}"
+                oninput="state.vipDiscountPercent=Number(this.value)"
+                class="w-full p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white font-bold outline-none" />
+            </div>
+            <div>
+              <label class="block text-slate-300 mb-1">إضافة ساعات مجانية</label>
+              <input type="number" min="0" max="100" value="${state.vipGiftHours}"
+                oninput="state.vipGiftHours=Number(this.value)"
+                class="w-full p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white font-bold outline-none" />
+            </div>
+          </div>
+
+          ${selectedCustomer ? `
+            <div class="p-2.5 rounded-xl bg-slate-800 text-[11px] text-slate-300 flex justify-between">
+              <span>رصيد الهدايا الحالي للعميل:</span>
+              <b class="text-emerald-400">${getCustomerPerk(selectedCustomer.key).gift_hours || 0} ساعة | خصم ${getCustomerPerk(selectedCustomer.key).discount_percent || 0}%</b>
+            </div>
+          ` : ''}
+
+          <button type="button"
+            onclick='applyVipPerks(${JSON.stringify(selectedCustomer)})'
+            class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs">
+            حفظ الساعات والخصم للعميل المميز ✅
+          </button>
+        </div>
+      ` : ''}
+
+      <div class="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border flex justify-between">
+        <span>عدد الساعات المؤكدة: <b>${filtered.length} ساعة</b></span>
+        <span>إجمالي العملاء: <b>${customers.length}</b></span>
       </div>
     </div>
   `;
