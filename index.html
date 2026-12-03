@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>حجز ملعب البادل</title>
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%D8%AD%D8%AC%D8%B2%20%D9%85%D9%84%D8%B9%D8%A8%20%D8%A7%D9%84%D8%A8%D8%A7%D8%AF%D9%84%22%2C%22short_name%22%3A%22Padel%20Club%22%2C%22start_url%22%3A%22.%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230f172a%22%2C%22theme_color%22%3A%22%230f172a%22%7D" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Cairo', sans-serif; background: #f1f5f9; -webkit-tap-highlight-color: transparent; }
+    .slot-btn { transition: all 0.15s ease; }
+    .slot-btn:active { transform: scale(0.97); }
+  </style>
+</head>
+<body class="min-h-screen text-slate-800 pb-20">
+
+<div id="app" class="max-w-md mx-auto min-h-screen bg-white shadow-xl flex flex-col">
+  <div class="p-8 text-center text-slate-500">جاري تحميل التطبيق...</div>
+</div>
+
+<script>
+// ================= إعدادات الاتصال بـ SUPABASE =================
+const SUPABASE_URL = "https://phblniatliaplekzewkg.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBoYmxuaWF0bGlhcGxla3pld2tnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyOTg4NTYsImV4cCI6MjExMTg3NDg1Nn0.3ufRy4IjV19540SxWlCTtbLVynGFroZJ1NUG2tpvclU";
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// ================= الحالة العامة للتطبيق =================
+const state = {
+  user: null,
+  profile: null,
+  court: { id: 1, name: 'الملعب الرئيسي' },
+  settings: {
+    venue_name: 'ملعب النخبة للبادل',
+    normal_price: 300,
+    peak_price: 450,
+    peak_from: 17,
+    deposit_percent: 30,
+    opening_hour: 8,
+    closing_hour: 24,
+    whatsapp: '201000000000',
+    vf_cash: '01000000000',
+    instapay: 'padel@instapay'
+  },
+  selectedDate: new Date().toISOString().split('T')[0],
+  selectedHours: [],
+  busySlots: [],
+  blockedSlots: [],
+  myBookings: [],
+  allBookings: [],
+  allProfiles: [],
+  activeTab: 'book', // book | my | admin_sched | admin_settings | admin_users | admin_reports
+  authMode: 'customer_login', // customer_login | customer_signup | staff_login
+  payType: 'deposit', // deposit | full
+  payMethod: 'فودافون كاش',
+  payRef: '',
+  loading: false
+};
+
+// ================= دوال مساعدة =================
+function fmtHour(h) {
+  const hr = h % 24;
+  if (hr === 0) return '12:00 ص';
+  if (hr === 12) return '12:00 م';
+  return hr > 12 ? `${hr - 12}:00 م` : `${hr}:00 ص`;
+}
+
+function fmtRanges(hours) {
+  if (!hours.length) return '';
+  const sorted = [...hours].sort((a, b) => a - b);
+  let ranges = [];
+  let start = sorted[0], prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) {
+      prev = sorted[i];
+    } else {
+      ranges.push(`${fmtHour(start)} – ${fmtHour(prev + 1)}`);
+      start = prev = sorted[i];
+    }
+  }
+  ranges.push(`${fmtHour(start)} – ${fmtHour(prev + 1)}`);
+  return `${ranges.join(' ، ')} (${sorted.length} ساعة)`;
+}
+
+function getHourPrice(h) {
+  return h >= state.settings.peak_from ? Number(state.settings.peak_price) : Number(state.settings.normal_price);
+}
+
+function calcSelectionTotal() {
+  return state.selectedHours.reduce((sum, h) => sum + getHourPrice(h), 0);
+}
+
+function calcPayAmounts() {
+  const total = calcSelectionTotal();
+  if (state.payType === 'full') {
+    return { total, paidNow: total, remaining: 0 };
+  }
+  const dep = Math.round((total * Number(state.settings.deposit_percent)) / 100);
+  return { total, paidNow: dep, remaining: total - dep };
+}
+
+function phoneToEmail(phone) {
+  const clean = phone.replace(/\D/g, '');
+  return `${clean}@padel.local`;
+}
+
+function isStaff() {
+  return state.profile && (state.profile.role === 'admin' || state.profile.role === 'manager');
+}
+
+function isAdmin() {
+  return state.profile && state.profile.role === 'admin';
+}
+
+// ================= تحميل البيانات من SUPABASE =================
+async function initApp() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session?.user) {
+    state.user = session.user;
+    await loadProfileAndData();
+  }
+  render();
+}
+
+async function loadProfileAndData() {
+  if (!state.user) return;
+  const { data: prof } = await sb.from('profiles').select('*').eq('id', state.user.id).single();
+  if (prof) {
+    if (!prof.active) {
+      alert('تم إيقاف هذا الحساب من قبل الإدارة.');
+      await sb.auth.signOut();
+      state.user = null;
+      state.profile = null;
+      render();
+      return;
+    }
+    state.profile = prof;
+  }
+
+  const { data: sett } = await sb.from('settings').select('*').eq('id', 1).single();
+  if (sett) state.settings = { ...state.settings, ...sett };
+
+  const { data: courts } = await sb.from('courts').select('*').eq('active', true).limit(1);
+  if (courts && courts.length) state.court = courts[0];
+
+  if (isStaff() && state.activeTab === 'book') {
+    state.activeTab = 'admin_sched';
+  }
+
+  await refreshDayData();
+}
+
+async function refreshDayData() {
+  if (!state.user) return;
+  const d = state.selectedDate;
+  const cid = state.court.id;
+
+  // 1. جلب المواعيد المحجوزة
+  const { data: busy } = await sb.rpc('get_busy_slots', {
+    p_court_id: cid,
+    p_from: d,
+    p_to: d
+  });
+  state.busySlots = busy || [];
+
+  // 2. جلب الساعات المحظورة
+  const { data: blocks } = await sb.from('slot_blocks')
+    .select('*')
+    .eq('court_id', cid)
+    .eq('booking_date', d);
+  state.blockedSlots = blocks || [];
+
+  // 3. حجوزات العميل أو حجوزات الإدارة
+  if (isStaff()) {
+    const { data: allB } = await sb.from('bookings')
+      .select('*')
+      .eq('court_id', cid)
+      .order('booking_date', { ascending: false })
+      .order('start_hour', { ascending: true });
+    state.allBookings = allB || [];
+
+    if (isAdmin()) {
+      const { data: profs } = await sb.from('profiles').select('*').order('created_at', { ascending: false });
+      state.allProfiles = profs || [];
+    }
+  } else {
+    const { data: myB } = await sb.from('bookings')
+      .select('*')
+      .eq('customer_id', state.user.id)
+      .order('booking_date', { ascending: false })
+      .order('start_hour', { ascending: true });
+    state.myBookings = myB || [];
+  }
+}
+
+// ================= عمليات المصادقة =================
+async function handleAuth(e) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const password = fd.get('password').trim();
+
+  try {
+    if (state.authMode === 'customer_signup') {
+      const name = fd.get('full_name').trim();
+      const phone = fd.get('phone').trim();
+      if (!name || !phone || password.length < 6) {
+        return alert('يرجى إدخال الاسم ورقم الموبايل وكلمة سر لا تقل عن 6 أحرف');
+      }
+      const { data, error } = await sb.auth.signUp({
+        email: phoneToEmail(phone),
+        password,
+        options: { data: { full_name: name, phone } }
+      });
+      if (error) throw error;
+      if (data.user) {
+        state.user = data.user;
+        await loadProfileAndData();
+        render();
+      }
+    } else if (state.authMode === 'customer_login') {
+      const phone = fd.get('phone').trim();
+      const { data, error } = await sb.auth.signInWithPassword({
+        email: phoneToEmail(phone),
+        password
+      });
+      if (error) throw error;
+      state.user = data.user;
+      await loadProfileAndData();
+      render();
+    } else if (state.authMode === 'staff_login') {
+      const loginId = fd.get('login_id').trim();
+      const email = loginId.includes('@') ? loginId : phoneToEmail(loginId);
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      state.user = data.user;
+      await loadProfileAndData();
+      if (!isStaff()) {
+        await sb.auth.signOut();
+        state.user = null;
+        state.profile = null;
+        alert('هذا الحساب ليس لديه صلاحيات إدارة.');
+      }
+      render();
+    }
+  } catch (err) {
+    alert('خطأ في الدخول: ' + (err.message || 'تأكد من البيانات'));
+  }
+}
+
+async function logout() {
+  await sb.auth.signOut();
+  state.user = null;
+  state.profile = null;
+  state.selectedHours = [];
+  state.activeTab = 'book';
+  state.authMode = 'customer_login';
+  render();
+}
+
+// ================= عمليات الحجز والدفع =================
+function toggleHour(h) {
+  const idx = state.selectedHours.indexOf(h);
+  if (idx >= 0) state.selectedHours.splice(idx, 1);
+  else state.selectedHours.push(h);
+  render();
+}
+
+async function confirmBooking() {
+  if (!state.selectedHours.length) return alert('اختر ساعة واحدة على الأقل');
+  const ref = document.getElementById('payRefInput')?.value.trim() || state.profile.phone || '';
+  if (!ref) return alert('يرجى إدخال رقم المحفظة أو مرجع التحويل');
+
+  const sorted = [...state.selectedHours].sort((a, b) => a - b);
+  const { total, paidNow, remaining } = calcPayAmounts();
+  const payLabel = state.payType === 'full' ? 'مدفوع بالكامل 💯' : 'عربون فقط ✅';
+  const payInfoStr = `${payLabel} | ${state.payMethod} (مرجع: ${ref})`;
+
+  // توزيع المدفوع على الساعات المحجوزة
+  let remainingPaidToDistribute = paidNow;
+  const rows = sorted.map((h, idx) => {
+    const hPrice = getHourPrice(h);
+    let hPaid = 0;
+    if (state.payType === 'full') {
+      hPaid = hPrice;
+    } else if (idx === sorted.length - 1) {
+      hPaid = remainingPaidToDistribute;
+    } else {
+      hPaid = Math.round((hPrice * Number(state.settings.deposit_percent)) / 100);
+      remainingPaidToDistribute -= hPaid;
+    }
+    return {
+      court_id: state.court.id,
+      booking_date: state.selectedDate,
+      start_hour: h,
+      customer_id: state.user.id,
+      customer_name: state.profile.full_name,
+      customer_phone: state.profile.phone || '',
+      price: hPrice,
+      paid: hPaid,
+      source: 'app',
+      status: 'confirmed',
+      payment_info: payInfoStr
+    };
+  });
+
+  const { error } = await sb.from('bookings').insert(rows);
+  if (error) {
+    alert('تعذر إتمام الحجز (ربما تم حجز إحدى الساعات للتو): ' + error.message);
+    await refreshDayData();
+    render();
+    return;
+  }
+
+  // تجهيز رسالة واتساب
+  const msg = `*حجز ملعب بادل جديد* 🎾
+الاسم: ${state.profile.full_name}
+الموبايل: ${state.profile.phone || '-'}
+اليوم: ${state.selectedDate}
+الميعاد: ${fmtRanges(sorted)}
+الإجمالي: ${total} ج
+نوع السداد: ${payLabel}
+المدفوع الآن: ${paidNow} ج
+المتبقي في الملعب: ${remaining} ج
+طريقة الدفع: ${state.payMethod} (مرجع: ${ref})`;
+
+  state.selectedHours = [];
+  await refreshDayData();
+  state.activeTab = 'my';
+  render();
+
+  const waUrl = `https://wa.me/${state.settings.whatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
+  window.open(waUrl, '_blank');
+}
+
+async function cancelMyBooking(id) {
+  if (!confirm('هل تريد إلغاء هذا الحجز؟')) return;
+  const { error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+  if (error) return alert('لا يمكن إلغاء حجوزات اليوم الحالي أو السابقة: ' + error.message);
+  await refreshDayData();
+  render();
+}
+
+// ================= عمليات الإدارة =================
+async function staffManualBook(h) {
+  const cName = prompt('اسم العميل:');
+  if (!cName) return;
+  const cPhone = prompt('رقم موبايل العميل:') || '';
+  const price = getHourPrice(h);
+  const paidStr = prompt(`سعر الساعة ${price} ج. أدخل المبلغ المدفوع الآن:`, String(price));
+  const paid = Math.max(0, parseInt(paidStr || '0', 10));
+  const payInfo = paid >= price ? 'مدفوع بالكامل 💯 | حجز يدوي' : `عربون ✅ | حجز يدوي`;
+
+  const { error } = await sb.from('bookings').insert({
+    court_id: state.court.id,
+    booking_date: state.selectedDate,
+    start_hour: h,
+    customer_name: cName,
+    customer_phone: cPhone,
+    price,
+    paid,
+    source: 'manual',
+    status: 'confirmed',
+    payment_info: payInfo
+  });
+  if (error) return alert('خطأ: ' + error.message);
+  await refreshDayData();
+  render();
+}
+
+async function staffCollectRemaining(booking) {
+  if (!confirm(`تأكيد تحصيل المتبقي (${booking.price - booking.paid} ج) من ${booking.customer_name}؟`)) return;
+  const { error } = await sb.from('bookings')
+    .update({ paid: booking.price, payment_info: booking.payment_info + ' + تم تحصيل المتبقي ✅' })
+    .eq('id', booking.id);
+  if (error) return alert(error.message);
+  await refreshDayData();
+  render();
+}
+
+async function staffCancelBooking(id) {
+  if (!confirm('إلغاء هذا الحجز وإتاحة الساعة؟')) return;
+  const { error } = await sb.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+  if (error) return alert(error.message);
+  await refreshDayData();
+  render();
+}
+
+async function toggleBlockHour(h, existingBlock) {
+  if (existingBlock) {
+    await sb.from('slot_blocks').delete().eq('id', existingBlock.id);
+  } else {
+    const reason = prompt('سبب إغلاق الساعة (مثلاً: صيانة / بطولة):', 'غير متاح') || 'غير متاح';
+    await sb.from('slot_blocks').insert({
+      court_id: state.court.id,
+      booking_date: state.selectedDate,
+      start_hour: h,
+      reason
+    });
+  }
+  await refreshDayData();
+  render();
+}
+
+async function saveSettings(e) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const updates = {
+    venue_name: fd.get('venue_name'),
+    normal_price: Number(fd.get('normal_price')),
+    peak_price: Number(fd.get('peak_price')),
+    peak_from: Number(fd.get('peak_from')),
+    deposit_percent: Number(fd.get('deposit_percent')),
+    opening_hour: Number(fd.get('opening_hour')),
+    closing_hour: Number(fd.get('closing_hour')),
+    whatsapp: fd.get('whatsapp'),
+    vf_cash: fd.get('vf_cash'),
+    instapay: fd.get('instapay')
+  };
+  const { error } = await sb.from('settings').update(updates).eq('id', 1);
+  if (error) return alert('خطأ في الحفظ: ' + error.message);
+  state.settings = { ...state.settings, ...updates };
+  alert('تم حفظ الإعدادات بنجاح على السحابة ✅');
+  render();
+}
+
+async function updateUserRole(userId, newRole) {
+  const { error } = await sb.from('profiles').update({ role: newRole }).eq('id', userId);
+  if (error) return alert(error.message);
+  await refreshDayData();
+  render();
+}
+
+async function toggleUserActive(userId, currentActive) {
+  const { error } = await sb.from('profiles').update({ active: !currentActive }).eq('id', userId);
+  if (error) return alert(error.message);
+  await refreshDayData();
+  render();
+}
+
+// ================= واجهات العرض =================
+function renderAuth() {
+  const isStaffLogin = state.authMode === 'staff_login';
+  return `
+    <div class="bg-slate-900 text-white p-6 rounded-b-3xl shadow-lg">
+      <div class="flex justify-between items-center mb-4">
+        <div>
+          <h1 class="text-2xl font-extrabold text-emerald-400">${state.settings.venue_name}</h1>
+          <p class="text-xs text-slate-300 mt-1">احجز ملعبك في ثواني 🎾</p>
+        </div>
+        <button onclick="state.authMode='${isStaffLogin ? 'customer_login' : 'staff_login'}';render()"
+          class="text-xs px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-amber-300 font-bold">
+          ${isStaffLogin ? '👤 دخول العملاء' : '🔐 دخول الإدارة'}
+        </button>
+      </div>
+    </div>
+
+    <div class="p-6 flex-1">
+      ${!isStaffLogin ? `
+        <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-6 font-bold text-sm">
+          <button onclick="state.authMode='customer_login';render()"
+            class="py-2.5 rounded-lg ${state.authMode==='customer_login' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}">
+            تسجيل الدخول
+          </button>
+          <button onclick="state.authMode='customer_signup';render()"
+            class="py-2.5 rounded-lg ${state.authMode==='customer_signup' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}">
+            حساب جديد
+          </button>
+        </div>
+      ` : `
+        <div class="mb-5 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs font-bold">
+          بوابة دخول الإدارة والمشرفين (Admin / Manager)
+        </div>
+      `}
+
+      <form onsubmit="handleAuth(event)" class="space-y-4">
+        ${state.authMode === 'customer_signup' ? `
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">الاسم بالكامل</label>
+            <input name="full_name" required placeholder="مثال: أحمد محمد"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" />
+          </div>
+        ` : ''}
+
+        ${isStaffLogin ? `
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">البريد الإلكتروني أو رقم الموبايل</label>
+            <input name="login_id" required placeholder="admin@padel.local"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+          </div>
+        ` : `
+          <div>
+            <label class="block text-xs font-bold mb-1 text-slate-600">رقم الموبايل</label>
+            <input name="phone" type="tel" required placeholder="01xxxxxxxxx"
+              class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+          </div>
+        `}
+
+        <div>
+          <label class="block text-xs font-bold mb-1 text-slate-600">كلمة السر</label>
+          <input name="password" type="password" required placeholder="••••••"
+            class="w-full p-3.5 rounded-xl border border-slate-300 focus:border-emerald-500 outline-none" dir="ltr" />
+        </div>
+
+        <button type="submit"
+          class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-md">
+          ${state.authMode === 'customer_signup' ? 'إنشاء حساب والدخول' : 'دخول'}
+        </button>
+      </form>
+    </div>
+  `;
+}
+
+function renderCustomerBooking() {
+  const hours = [];
+  for (let h = Number(state.settings.opening_hour); h < Number(state.settings.closing_hour); h++) {
+    hours.push(h);
+  }
+  const { total, paidNow, remaining } = calcPayAmounts();
+
+  return `
+    <div class="p-4 space-y-4">
+      <div class="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 flex items-center justify-between">
+        <div>
+          <div class="text-xs text-slate-500">اختر التاريخ</div>
+          <input type="date" value="${state.selectedDate}" min="${new Date().toISOString().split('T')[0]}"
+            onchange="state.selectedDate=this.value;state.selectedHours=[];refreshDayData().then(render)"
+            class="font-bold text-slate-900 bg-transparent outline-none mt-0.5" />
+        </div>
+        <div class="text-left text-xs">
+          <div class="text-slate-500">الصباحي: <b>${state.settings.normal_price} ج</b></div>
+          <div class="text-amber-600">الذروة (${fmtHour(state.settings.peak_from)}): <b>${state.settings.peak_price} ج</b></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="flex justify-between items-center mb-2">
+          <span class="text-sm font-bold text-slate-700">المواعيد المتاحة (${state.court.name})</span>
+          <span class="text-xs text-slate-400">اضغط لاختيار ساعة أو أكثر</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          ${hours.map(h => {
+            const busy = state.busySlots.find(b => b.start_hour === h);
+            const blocked = state.blockedSlots.find(b => b.start_hour === h);
+            const selected = state.selectedHours.includes(h);
+            const price = getHourPrice(h);
+
+            if (blocked) {
+              return `<div class="p-2.5 rounded-xl bg-slate-200 text-slate-400 text-center text-xs border border-slate-300">
+                <div class="font-bold">${fmtHour(h)}</div>
+                <div class="text-[10px] mt-0.5">${blocked.reason || 'مغلق'}</div>
+              </div>`;
+            }
+            if (busy) {
+              return `<div class="p-2.5 rounded-xl ${busy.is_mine ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-rose-50 text-rose-400 border-rose-200'} text-center text-xs border">
+                <div class="font-bold">${fmtHour(h)}</div>
+                <div class="text-[10px] mt-0.5">${busy.is_mine ? 'حجزك ✅' : 'محجوز'}</div>
+              </div>`;
+            }
+            return `<button onclick="toggleHour(${h})"
+              class="slot-btn p-2.5 rounded-xl text-center border ${selected
+                ? 'bg-emerald-600 text-white border-emerald-700 shadow-md'
+                : 'bg-white text-slate-800 border-slate-200 hover:border-emerald-400'}">
+              <div class="font-bold text-xs">${fmtHour(h)}</div>
+              <div class="text-[11px] mt-0.5 ${selected ? 'text-emerald-100' : 'text-slate-500'}">${price} ج</div>
+            </button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      ${state.selectedHours.length ? `
+        <div class="bg-slate-900 text-white p-4 rounded-2xl space-y-3 shadow-lg">
+          <div class="flex justify-between items-center border-b border-slate-700 pb-2">
+            <span class="text-xs text-slate-300">المواعيد المختارة:</span>
+            <span class="text-xs font-bold text-emerald-400">${fmtRanges(state.selectedHours)}</span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 text-xs font-bold">
+            <button type="button" onclick="state.payType='deposit';render()"
+              class="p-2.5 rounded-xl border text-center ${state.payType==='deposit'
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-800 text-slate-300 border-slate-700'}">
+              عربون فقط (${state.settings.deposit_percent}%)
+            </button>
+            <button type="button" onclick="state.payType='full';render()"
+              class="p-2.5 rounded-xl border text-center ${state.payType==='full'
+                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                : 'bg-slate-800 text-slate-300 border-slate-700'}">
+              كامل المبلغ (100%)
+            </button>
+          </div>
+
+          <div class="bg-slate-800 p-3 rounded-xl text-xs space-y-1">
+            <div class="flex justify-between"><span>إجمالي الحجز:</span><b>${total} ج</b></div>
+            <div class="flex justify-between text-emerald-400"><span>المطلوب تحويله الآن:</span><b>${paidNow} ج</b></div>
+            <div class="flex justify-between text-amber-300"><span>المتبقي في الملعب:</span><b>${remaining} ج</b></div>
+          </div>
+
+          <div class="space-y-2 text-xs">
+            <div class="font-bold text-slate-300">اختر وسيلة التحويل:</div>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" onclick="state.payMethod='فودافون كاش';render()"
+                class="p-2 rounded-lg border ${state.payMethod==='فودافون كاش' ? 'bg-rose-600 border-rose-400 text-white font-bold' : 'bg-slate-800 border-slate-700 text-slate-300'}">
+                فودافون كاش
+              </button>
+              <button type="button" onclick="state.payMethod='InstaPay';render()"
+                class="p-2 rounded-lg border ${state.payMethod==='InstaPay' ? 'bg-purple-600 border-purple-400 text-white font-bold' : 'bg-slate-800 border-slate-700 text-slate-300'}">
+                InstaPay
+              </button>
+            </div>
+            <div class="p-2.5 bg-slate-800 rounded-lg text-center text-emerald-300 font-bold select-all" dir="ltr">
+              ${state.payMethod === 'فودافون كاش' ? state.settings.vf_cash : state.settings.instapay}
+            </div>
+            <input id="payRefInput" value="${state.payRef}" oninput="state.payRef=this.value"
+              placeholder="اكتب رقم المحفظة المحوّل منها أو مرجع العملية"
+              class="w-full p-2.5 rounded-lg bg-slate-800 border border-slate-600 text-white outline-none" />
+          </div>
+
+          <button onclick="confirmBooking()"
+            class="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold text-sm">
+            تأكيد الحجز وإرسال إيصال واتساب 📲
+          </button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderMyBookings() {
+  const today = new Date().toISOString().split('T')[0];
+  return `
+    <div class="p-4 space-y-3">
+      <h2 class="font-extrabold text-base text-slate-800">حجوزاتي السابقة والقادمة</h2>
+      ${!state.myBookings.length ? `<div class="text-center text-slate-400 py-10 text-sm">لا توجد حجوزات مسجلة حتى الآن</div>` : ''}
+      ${state.myBookings.map(b => {
+        const rem = b.price - b.paid;
+        const canCancel = b.status === 'confirmed' && b.booking_date > today;
+        return `
+          <div class="p-3.5 rounded-2xl border ${b.status==='cancelled' ? 'bg-slate-50 border-slate-200 opacity-60' : 'bg-white border-slate-200 shadow-sm'}">
+            <div class="flex justify-between items-center">
+              <span class="font-bold text-sm">${b.booking_date} | ${fmtHour(b.start_hour)}</span>
+              <span class="text-xs px-2 py-0.5 rounded-full font-bold ${b.status==='confirmed' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
+                ${b.status === 'confirmed' ? 'مؤكد' : 'ملغي'}
+              </span>
+            </div>
+            <div class="text-xs text-slate-600 mt-2 flex justify-between">
+              <span>الإجمالي: <b>${b.price} ج</b> | المدفوع: <b class="text-emerald-600">${b.paid} ج</b></span>
+              <span class="${rem > 0 ? 'text-rose-600 font-bold' : 'text-emerald-600 font-bold'}">
+                ${rem > 0 ? `متبقي: ${rem} ج` : 'خالص ✅'}
+              </span>
+            </div>
+            <div class="text-[11px] text-slate-400 mt-1">${b.payment_info}</div>
+            ${canCancel ? `
+              <button onclick="cancelMyBooking(${b.id})" class="mt-2 text-xs text-rose-600 font-bold underline">
+                إلغاء الحجز
+              </button>
+            ` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderAdminSchedule() {
+  const hours = [];
+  for (let h = Number(state.settings.opening_hour); h < Number(state.settings.closing_hour); h++) {
+    hours.push(h);
+  }
+  const dayBookings = state.allBookings.filter(b => b.booking_date === state.selectedDate && b.status === 'confirmed');
+
+  return `
+    <div class="p-4 space-y-4">
+      <div class="bg-slate-900 text-white p-3.5 rounded-2xl flex justify-between items-center">
+        <div>
+          <div class="text-[11px] text-slate-400">جدول تشغيل اليوم</div>
+          <input type="date" value="${state.selectedDate}"
+            onchange="state.selectedDate=this.value;refreshDayData().then(render)"
+            class="bg-transparent font-bold text-emerald-400 outline-none mt-0.5" />
+        </div>
+        <div class="text-left text-xs">
+          <div>محجوز: <b>${dayBookings.length} ساعة</b></div>
+          <div class="text-emerald-400">محصّل: <b>${dayBookings.reduce((s,b)=>s+b.paid,0)} ج</b></div>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        ${hours.map(h => {
+          const b = dayBookings.find(x => x.start_hour === h);
+          const blk = state.blockedSlots.find(x => x.start_hour === h);
+
+          if (b) {
+            const rem = b.price - b.paid;
+            return `
+              <div class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/60 flex justify-between items-center">
+                <div>
+                  <div class="font-bold text-sm text-slate-900">${fmtHour(h)} — ${b.customer_name}</div>
+                  <div class="text-xs text-slate-600">${b.customer_phone || 'بدون رقم'} • ${b.payment_info}</div>
+                  <div class="text-xs mt-1">
+                    <span class="px-2 py-0.5 rounded font-bold ${rem > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-200 text-emerald-800'}">
+                      ${rem > 0 ? `متبقي ${rem} ج` : '✅ خالص'}
+                    </span>
+                  </div>
+                </div>
+                <div class="flex flex-col gap-1.5 text-xs font-bold">
+                  ${rem > 0 ? `
+                    <button onclick='staffCollectRemaining(${JSON.stringify(b)})'
+                      class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white">
+                      ✅ تحصيل المتبقي
+                    </button>
+                  ` : ''}
+                  <button onclick="staffCancelBooking(${b.id})"
+                    class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700">
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            `;
+          }
+
+          if (blk) {
+            return `
+              <div class="p-3 rounded-xl border border-slate-300 bg-slate-100 flex justify-between items-center">
+                <div>
+                  <span class="font-bold text-sm text-slate-600">${fmtHour(h)}</span>
+                  <span class="text-xs text-rose-600 mr-2 font-bold">🔒 ${blk.reason}</span>
+                </div>
+                <button onclick='toggleBlockHour(${h}, ${JSON.stringify(blk)})'
+                  class="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-white font-bold">
+                  فك الحظر
+                </button>
+              </div>
+            `;
+          }
+
+          return `
+            <div class="p-3 rounded-xl border border-slate-200 bg-white flex justify-between items-center">
+              <div>
+                <span class="font-bold text-sm text-slate-800">${fmtHour(h)}</span>
+                <span class="text-xs text-slate-400 mr-2">${getHourPrice(h)} ج (متاح)</span>
+              </div>
+              <div class="flex gap-1.5 text-xs font-bold">
+                <button onclick="staffManualBook(${h})"
+                  class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white">
+                  + حجز
+                </button>
+                <button onclick="toggleBlockHour(${h}, null)"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-200 text-slate-700">
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderAdminSettings() {
+  if (!isAdmin()) return `<div class="p-6 text-center text-slate-500">هذه الصفحة متاحة للأدمن فقط.</div>`;
+  const s = state.settings;
+  return `
+    <form onsubmit="saveSettings(event)" class="p-4 space-y-3 text-xs">
+      <h2 class="font-extrabold text-base text-slate-800">إعدادات الملعب والأسعار والدفع</h2>
+      <div>
+        <label class="font-bold block mb-1">اسم الملعب</label>
+        <input name="venue_name" value="${s.venue_name}" class="w-full p-2.5 border rounded-xl" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-bold block mb-1">سعر الساعة العادية (ج)</label>
+          <input name="normal_price" type="number" value="${s.normal_price}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+        <div>
+          <label class="font-bold block mb-1">سعر ساعة الذروة (ج)</label>
+          <input name="peak_price" type="number" value="${s.peak_price}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-bold block mb-1">بداية الذروة (0-23)</label>
+          <input name="peak_from" type="number" value="${s.peak_from}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+        <div>
+          <label class="font-bold block mb-1">نسبة العربون (%)</label>
+          <input name="deposit_percent" type="number" value="${s.deposit_percent}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-bold block mb-1">ساعة الفتح (0-23)</label>
+          <input name="opening_hour" type="number" value="${s.opening_hour}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+        <div>
+          <label class="font-bold block mb-1">ساعة الإغلاق (1-24)</label>
+          <input name="closing_hour" type="number" value="${s.closing_hour}" class="w-full p-2.5 border rounded-xl" />
+        </div>
+      </div>
+      <div>
+        <label class="font-bold block mb-1">رقم واتساب استقبال الحجوزات (بالكود الدولي 20)</label>
+        <input name="whatsapp" value="${s.whatsapp}" class="w-full p-2.5 border rounded-xl" dir="ltr" />
+      </div>
+      <div>
+        <label class="font-bold block mb-1">رقم فودافون كاش للتحويل</label>
+        <input name="vf_cash" value="${s.vf_cash}" class="w-full p-2.5 border rounded-xl" dir="ltr" />
+      </div>
+      <div>
+        <label class="font-bold block mb-1">عنوان InstaPay</label>
+        <input name="instapay" value="${s.instapay}" class="w-full p-2.5 border rounded-xl" dir="ltr" />
+      </div>
+      <button type="submit" class="w-full py-3 rounded-xl bg-slate-900 text-white font-extrabold text-sm">
+        حفظ التعديلات على السحابة 💾
+      </button>
+    </form>
+  `;
+}
+
+function renderAdminUsers() {
+  if (!isAdmin()) return `<div class="p-6 text-center text-slate-500">هذه الصفحة متاحة للأدمن فقط.</div>`;
+  return `
+    <div class="p-4 space-y-3">
+      <h2 class="font-extrabold text-base text-slate-800">الموظفين والعملاء (${state.allProfiles.length})</h2>
+      ${state.allProfiles.map(p => `
+        <div class="p-3 rounded-xl border border-slate-200 bg-white flex justify-between items-center text-xs">
+          <div>
+            <div class="font-bold text-sm">${p.full_name}</div>
+            <div class="text-slate-500">${p.phone || 'حساب إدارة'}</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <select onchange="updateUserRole('${p.id}', this.value)" class="p-1.5 border rounded-lg font-bold bg-slate-50">
+              <option value="customer" ${p.role==='customer'?'selected':''}>عميل</option>
+              <option value="manager" ${p.role==='manager'?'selected':''}>مشرف</option>
+              <option value="admin" ${p.role==='admin'?'selected':''}>أدمن</option>
+            </select>
+            <button onclick="toggleUserActive('${p.id}', ${p.active})"
+              class="px-2 py-1.5 rounded-lg font-bold ${p.active ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
+              ${p.active ? 'نشط' : 'موقوف'}
+            </button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderAdminReports() {
+  const confirmed = state.allBookings.filter(b => b.status === 'confirmed');
+  const totalRevenue = confirmed.reduce((s, b) => s + b.price, 0);
+  const totalCollected = confirmed.reduce((s, b) => s + b.paid, 0);
+  const totalPending = totalRevenue - totalCollected;
+
+  return `
+    <div class="p-4 space-y-4">
+      <h2 class="font-extrabold text-base text-slate-800">ملخص الإيرادات والتحصيل</h2>
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div class="p-3 rounded-2xl bg-slate-900 text-white">
+          <div class="text-[11px] text-slate-400">إجمالي الحجوزات</div>
+          <div class="font-extrabold text-base mt-1">${totalRevenue} ج</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-emerald-600 text-white">
+          <div class="text-[11px] text-emerald-100">المحصّل فعلياً</div>
+          <div class="font-extrabold text-base mt-1">${totalCollected} ج</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-amber-500 text-slate-950">
+          <div class="text-[11px]">متبقي للتحصيل</div>
+          <div class="font-extrabold text-base mt-1">${totalPending} ج</div>
+        </div>
+      </div>
+
+      <div class="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl border">
+        عدد الساعات المؤكدة: <b>${confirmed.length} ساعة</b>
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  const root = document.getElementById('app');
+  if (!state.user || !state.profile) {
+    root.innerHTML = renderAuth();
+    return;
+  }
+
+  let content = '';
+  if (state.activeTab === 'book') content = renderCustomerBooking();
+  else if (state.activeTab === 'my') content = renderMyBookings();
+  else if (state.activeTab === 'admin_sched') content = renderAdminSchedule();
+  else if (state.activeTab === 'admin_settings') content = renderAdminSettings();
+  else if (state.activeTab === 'admin_users') content = renderAdminUsers();
+  else if (state.activeTab === 'admin_reports') content = renderAdminReports();
+
+  root.innerHTML = `
+    <div class="bg-slate-900 text-white px-4 py-3.5 flex justify-between items-center sticky top-0 z-20 shadow">
+      <div>
+        <div class="font-extrabold text-sm text-emerald-400">${state.settings.venue_name}</div>
+        <div class="text-[11px] text-slate-300">أهلاً، ${state.profile.full_name}</div>
+      </div>
+      <button onclick="logout()" class="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-rose-300 font-bold">
+        خروج
+      </button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto">${content}</div>
+
+    <div class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 flex justify-around py-2 text-xs font-bold z-20">
+      ${!isStaff() ? `
+        <button onclick="state.activeTab='book';render()"
+          class="flex-1 py-1.5 ${state.activeTab==='book'?'text-emerald-600':'text-slate-400'}">
+          🎾 حجز ملعب
+        </button>
+        <button onclick="state.activeTab='my';refreshDayData().then(render)"
+          class="flex-1 py-1.5 ${state.activeTab==='my'?'text-emerald-600':'text-slate-400'}">
+          📋 حجوزاتي
+        </button>
+      ` : `
+        <button onclick="state.activeTab='admin_sched';refreshDayData().then(render)"
+          class="flex-1 py-1.5 ${state.activeTab==='admin_sched'?'text-emerald-600':'text-slate-400'}">
+          📅 الجدول
+        </button>
+        <button onclick="state.activeTab='admin_reports';render()"
+          class="flex-1 py-1.5 ${state.activeTab==='admin_reports'?'text-emerald-600':'text-slate-400'}">
+          📊 التقارير
+        </button>
+        ${isAdmin() ? `
+          <button onclick="state.activeTab='admin_users';refreshDayData().then(render)"
+            class="flex-1 py-1.5 ${state.activeTab==='admin_users'?'text-emerald-600':'text-slate-400'}">
+            👥 الحسابات
+          </button>
+          <button onclick="state.activeTab='admin_settings';render()"
+            class="flex-1 py-1.5 ${state.activeTab==='admin_settings'?'text-emerald-600':'text-slate-400'}">
+            ⚙️ الإعدادات
+          </button>
+        ` : ''}
+      `}
+    </div>
+  `;
+}
+
+initApp();
+</script>
+</body>
+</html>
