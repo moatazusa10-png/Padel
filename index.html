@@ -81,6 +81,12 @@ const state = {
   staffPaidInput: '',
   staffUseVipDiscount: true,
   staffUseGiftHour: false,
+  showAdminAddMemberForm: false,
+  newMemberName: '',
+  newMemberPhone: '',
+  newMemberPassword: '',
+  newMemberRole: 'customer',
+  newMemberActive: true,
   loading: false
 };
 
@@ -1240,6 +1246,92 @@ async function saveSettings(e) {
   render();
 }
 
+
+async function adminCreateMember(e) {
+  e.preventDefault();
+  if (!isAdmin()) return alert('هذه الصلاحية متاحة للأدمن فقط.');
+
+  const fullName = String(state.newMemberName || '').trim();
+  const rawPhone = String(state.newMemberPhone || '').trim();
+  const cleanPhone = normalizePhone(rawPhone);
+  const password = String(state.newMemberPassword || '').trim();
+  const role = ['customer', 'manager', 'admin'].includes(state.newMemberRole) ? state.newMemberRole : 'customer';
+  const active = Boolean(state.newMemberActive);
+
+  if (!fullName) return alert('يرجى إدخال اسم العضو');
+  if (!cleanPhone) return alert('يرجى إدخال رقم موبايل صحيح للعضو');
+  if (password.length < 6) return alert('كلمة السر يجب ألا تقل عن 6 أحرف');
+
+  const email = phoneToEmail(cleanPhone);
+
+  // أولاً نحاول إنشاء الحساب عبر RPC إذا كانت متوفرة في Supabase لضمان عدم تغيير جلسة الأدمن
+  let createdViaRpc = false;
+  let createdUserId = null;
+
+  try {
+    const { data: rpcData, error: rpcErr } = await sb.rpc('admin_create_user', {
+      p_full_name: fullName,
+      p_phone: cleanPhone,
+      p_password: password,
+      p_role: role,
+      p_active: active
+    });
+    if (!rpcErr && rpcData) {
+      if (rpcData.success === false) {
+        return alert(rpcData.message || 'تعذر إنشاء العضو');
+      }
+      createdViaRpc = true;
+      createdUserId = rpcData.user_id || rpcData.id || null;
+    }
+  } catch (_) {}
+
+  if (!createdViaRpc) {
+    // استخدام عميل مؤقت بدون حفظ الجلسة حتى لا يتم تسجيل خروج الأدمن الحالي
+    const tempClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+    });
+
+    const { data: signUpData, error: signUpErr } = await tempClient.auth.signUp({
+      email,
+      password,
+      options: { data: { full_name: fullName, phone: cleanPhone } }
+    });
+
+    if (signUpErr) {
+      return alert('تعذر إضافة العضو: ' + signUpErr.message);
+    }
+
+    createdUserId = signUpData?.user?.id || null;
+
+    if (createdUserId) {
+      // تحديث بيانات البروفايل (الاسم، الهاتف، الدور، الحالة)
+      await sb.from('profiles').upsert({
+        id: createdUserId,
+        full_name: fullName,
+        phone: cleanPhone,
+        role,
+        active
+      }, { onConflict: 'id' });
+    }
+  }
+
+  if (createdUserId) {
+    await sb.from('profiles')
+      .update({ full_name: fullName, phone: cleanPhone, role, active })
+      .eq('id', createdUserId);
+  }
+
+  state.newMemberName = '';
+  state.newMemberPhone = '';
+  state.newMemberPassword = '';
+  state.newMemberRole = 'customer';
+  state.newMemberActive = true;
+  state.showAdminAddMemberForm = false;
+
+  await refreshDayData();
+  showInAppBanner('تم إضافة العضو بنجاح ✅', `تم إنشاء حساب (${fullName}) برقم ${cleanPhone} بدور (${role}).`, 'success');
+}
+
 async function updateUserRole(userId, newRole) {
   const { error } = await sb.from('profiles').update({ role: newRole }).eq('id', userId);
   if (error) return alert(error.message);
@@ -2125,8 +2217,67 @@ function renderAdminUsers() {
   if (!isAdmin()) return `<div class="p-6 text-center text-slate-500">هذه الصفحة متاحة للأدمن فقط.</div>`;
   return `
     <div class="p-4 space-y-3">
-      <h2 class="font-extrabold text-base text-slate-800">الموظفين والعملاء (${state.allProfiles.length})</h2>
-      <p class="text-[11px] text-slate-500">يمكنك تعديل الاسم والدور والحالة وتعيين كلمة سر جديدة لأي مستخدم.</p>
+      <div class="flex justify-between items-center gap-2">
+        <div>
+          <h2 class="font-extrabold text-base text-slate-800">الموظفين والعملاء (${state.allProfiles.length})</h2>
+          <p class="text-[11px] text-slate-500">يمكنك إضافة عضو جديد أو تعديل الاسم والدور والحالة وتعيين كلمة سر جديدة.</p>
+        </div>
+        <button type="button"
+          onclick="state.showAdminAddMemberForm=!state.showAdminAddMemberForm;render()"
+          class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shrink-0 shadow">
+          ${state.showAdminAddMemberForm ? 'إغلاق ✕' : '+ إضافة عضو'}
+        </button>
+      </div>
+
+      ${state.showAdminAddMemberForm ? `
+        <form onsubmit="adminCreateMember(event)" class="p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50/60 space-y-2.5 text-xs shadow-sm">
+          <div class="font-extrabold text-sm text-emerald-950">إضافة عضو جديد</div>
+          <div>
+            <label class="font-bold block mb-1 text-slate-700">الاسم بالكامل</label>
+            <input value="${state.newMemberName}"
+              oninput="state.newMemberName=this.value"
+              required placeholder="مثال: محمود حسن"
+              class="w-full p-2.5 rounded-xl border border-slate-300 bg-white outline-none" />
+          </div>
+          <div>
+            <label class="font-bold block mb-1 text-slate-700">رقم الموبايل</label>
+            <input type="tel" value="${state.newMemberPhone}"
+              oninput="state.newMemberPhone=this.value"
+              required placeholder="01xxxxxxxxx" dir="ltr"
+              class="w-full p-2.5 rounded-xl border border-slate-300 bg-white outline-none" />
+          </div>
+          <div>
+            <label class="font-bold block mb-1 text-slate-700">كلمة السر</label>
+            <input type="password" value="${state.newMemberPassword}"
+              oninput="state.newMemberPassword=this.value"
+              required placeholder="6 أحرف على الأقل" dir="ltr"
+              class="w-full p-2.5 rounded-xl border border-slate-300 bg-white outline-none" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="font-bold block mb-1 text-slate-700">الدور / الصلاحية</label>
+              <select onchange="state.newMemberRole=this.value"
+                class="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold outline-none">
+                <option value="customer" ${state.newMemberRole==='customer'?'selected':''}>عميل</option>
+                <option value="manager" ${state.newMemberRole==='manager'?'selected':''}>مشرف</option>
+                <option value="admin" ${state.newMemberRole==='admin'?'selected':''}>أدمن</option>
+              </select>
+            </div>
+            <div>
+              <label class="font-bold block mb-1 text-slate-700">حالة الحساب</label>
+              <select onchange="state.newMemberActive=(this.value==='true')"
+                class="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold outline-none">
+                <option value="true" ${state.newMemberActive?'selected':''}>نشط</option>
+                <option value="false" ${!state.newMemberActive?'selected':''}>موقوف</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit"
+            class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs shadow">
+            حفظ وإضافة العضو ✅
+          </button>
+        </form>
+      ` : ''}
       ${state.allProfiles.map(p => {
         const safeProf = encodeURIComponent(JSON.stringify({ id: p.id, full_name: p.full_name, phone: p.phone, role: p.role, active: p.active }));
         return `
