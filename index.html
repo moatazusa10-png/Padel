@@ -67,6 +67,8 @@ const state = {
   vipDiscountScope: 'next', // current | next (الحجز الحالي أو الحجز القادم)
   vipGiftHours: 0, // ساعات مجانية مهداة للعملاء المميزين
   vipTargetKey: '', // مفتاح العميل المحدد
+  whatsappNumbers: [], // قائمة أرقام واتساب غير محدودة [{ id, phone, active }]
+  newWhatsappInput: '',
   vipPerks: {}, // امتيازات العملاء المميزين
   notifications: {}, // إشعارات العملاء والإدارة داخل التطبيق
   inAppBanner: null, // إشعار فوري منبثق داخل التطبيق
@@ -494,6 +496,7 @@ async function loadProfileAndData() {
 
   const { data: sett } = await sb.from('settings').select('*').eq('id', 1).single();
   if (sett) state.settings = { ...state.settings, ...sett };
+  normalizeWhatsappListFromSettings();
 
   const { data: courts } = await sb.from('courts').select('*').eq('active', true).limit(1);
   if (courts && courts.length) state.court = courts[0];
@@ -653,9 +656,126 @@ function toggleHour(h) {
   render();
 }
 
-function buildAdminWhatsAppUrl({ titleText = 'إشعار حجز جديد للأدمن / المدير', customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
-  const cleanAdminWa = String(state.settings.whatsapp || '').replace(/\D/g, '');
-  if (!cleanAdminWa) return '';
+
+function normalizeWhatsappListFromSettings() {
+  const savedList = Array.isArray(state.settings?.whatsapp_numbers) ? state.settings.whatsapp_numbers : [];
+  let list = savedList
+    .map((item, idx) => {
+      if (typeof item === 'string') {
+        const clean = item.replace(/\D/g, '');
+        return clean ? { id: 'wa_' + idx + '_' + clean, phone: clean, active: true } : null;
+      }
+      if (item && typeof item === 'object') {
+        const clean = String(item.phone || '').replace(/\D/g, '');
+        return {
+          id: item.id || ('wa_' + idx + '_' + (clean || Math.random().toString(36).slice(2, 6))),
+          phone: clean,
+          active: item.active !== false
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+
+  const fallbackSingle = String(state.settings?.whatsapp || '').replace(/\D/g, '');
+  if (!list.length && fallbackSingle) {
+    list = [{ id: 'wa_default_0', phone: fallbackSingle, active: true }];
+  }
+
+  // قراءة النسخة المحلية إن وُجدت ولم تكن محفوظة في settings بعد
+  try {
+    const localWaRaw = localStorage.getItem('fathalla_padel_whatsapp_numbers');
+    if (localWaRaw) {
+      const localList = JSON.parse(localWaRaw);
+      if (Array.isArray(localList) && localList.length) {
+        list = localList;
+      }
+    }
+  } catch (_) {}
+
+  state.whatsappNumbers = list;
+  syncPrimaryWhatsappField();
+}
+
+function syncPrimaryWhatsappField() {
+  const activeNums = (state.whatsappNumbers || []).filter(w => w.active !== false && String(w.phone || '').trim());
+  if (activeNums.length) {
+    state.settings.whatsapp = activeNums[0].phone;
+  } else if ((state.whatsappNumbers || []).length) {
+    state.settings.whatsapp = state.whatsappNumbers[0].phone || '';
+  }
+  try {
+    localStorage.setItem('fathalla_padel_whatsapp_numbers', JSON.stringify(state.whatsappNumbers || []));
+  } catch (_) {}
+}
+
+function getActiveWhatsappNumbers() {
+  if (!state.whatsappNumbers || !state.whatsappNumbers.length) {
+    normalizeWhatsappListFromSettings();
+  }
+  const active = (state.whatsappNumbers || [])
+    .filter(w => w.active !== false)
+    .map(w => String(w.phone || '').replace(/\D/g, ''))
+    .filter(Boolean);
+  if (active.length) return Array.from(new Set(active));
+  const fallback = String(state.settings?.whatsapp || '').replace(/\D/g, '');
+  return fallback ? [fallback] : [];
+}
+
+function addWhatsappNumberRow() {
+  const rawInput = document.getElementById('newWaNumberInput');
+  const val = String((rawInput ? rawInput.value : state.newWhatsappInput) || '').replace(/\D/g, '');
+  const id = 'wa_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  state.whatsappNumbers = state.whatsappNumbers || [];
+  // يبدأ مفعّلاً (أخضر) أو فارغاً/موقوفاً إذا أراد المستخدم إدخال رقم جديد وتعديله
+  if (val) {
+    state.whatsappNumbers.push({ id, phone: val, active: true });
+    state.newWhatsappInput = '';
+  } else {
+    state.whatsappNumbers.push({ id, phone: '', active: false });
+  }
+  syncPrimaryWhatsappField();
+  render();
+}
+
+function toggleWhatsappNumberActive(id) {
+  const item = (state.whatsappNumbers || []).find(w => w.id === id);
+  if (!item) return;
+  if (!item.active && !String(item.phone || '').replace(/\D/g, '').trim()) {
+    return alert('يرجى إدخال رقم الواتساب أولاً قبل تفعيله.');
+  }
+  item.phone = String(item.phone || '').replace(/\D/g, '');
+  item.active = !item.active;
+  syncPrimaryWhatsappField();
+  render();
+}
+
+function updateWhatsappNumberValue(id, rawVal) {
+  const item = (state.whatsappNumbers || []).find(w => w.id === id);
+  if (!item) return;
+  // لا يُسمح بالتعديل أثناء التفعيل (أخضر) — يجب الإيقاف (أحمر) أولاً
+  if (item.active !== false) return;
+  item.phone = String(rawVal || '').replace(/\D/g, '');
+  syncPrimaryWhatsappField();
+}
+
+function clearWhatsappNumberValue(id) {
+  const item = (state.whatsappNumbers || []).find(w => w.id === id);
+  if (!item || item.active !== false) return;
+  item.phone = '';
+  syncPrimaryWhatsappField();
+  render();
+}
+
+function removeWhatsappNumberRow(id) {
+  state.whatsappNumbers = (state.whatsappNumbers || []).filter(w => w.id !== id);
+  syncPrimaryWhatsappField();
+  render();
+}
+
+function buildAdminWhatsAppUrlForNumber(cleanAdminWa, { titleText = 'إشعار حجز جديد للأدمن / المدير', customerName, customerPhone, dateStr, rangesStr, total, paidNow, remaining, payLabel, payMethod, ref }) {
+  const digits = String(cleanAdminWa || '').replace(/\D/g, '');
+  if (!digits) return '';
   const msg = `*${titleText}*
 العميل: ${customerName}
 الموبايل: ${customerPhone || '-'}
@@ -667,23 +787,34 @@ function buildAdminWhatsAppUrl({ titleText = 'إشعار حجز جديد للأ�
 المتبقي: ${remaining} ج
 وسيلة الدفع: ${payMethod} (مرجع: ${ref || '-'})`;
 
-  return `https://wa.me/${cleanAdminWa}?text=${encodeURIComponent(msg)}`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+}
+
+function buildAdminWhatsAppUrl(payload) {
+  const activeNums = getActiveWhatsappNumbers();
+  return activeNums.length ? buildAdminWhatsAppUrlForNumber(activeNums[0], payload) : '';
 }
 
 function sendAdminWhatsAppNotification(payload) {
-  const waUrl = buildAdminWhatsAppUrl(payload);
-  if (!waUrl) return;
-  state.lastWhatsAppUrl = waUrl;
+  const activeNums = getActiveWhatsappNumbers();
+  if (!activeNums.length) return;
+  const urls = activeNums.map(num => buildAdminWhatsAppUrlForNumber(num, payload)).filter(Boolean);
+  if (!urls.length) return;
+  state.lastWhatsAppUrl = urls[0];
   try {
     window.history.pushState({ fromPadelApp: true, tab: state.activeTab }, document.title, window.location.href);
   } catch (_) {}
-  const a = document.createElement('a');
-  a.href = waUrl;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  urls.forEach((waUrl, idx) => {
+    setTimeout(() => {
+      const a = document.createElement('a');
+      a.href = waUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }, idx * 450);
+  });
 }
 
 window.addEventListener('popstate', () => {
@@ -1074,6 +1205,12 @@ async function toggleBlockHour(h, existingBlock) {
 async function saveSettings(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
+  const cleanList = (state.whatsappNumbers || [])
+    .map(w => ({ id: w.id, phone: String(w.phone || '').replace(/\D/g, ''), active: w.active !== false }))
+    .filter(w => w.phone.length > 0);
+  const activeNums = cleanList.filter(w => w.active).map(w => w.phone);
+  const primaryWa = activeNums[0] || (cleanList[0]?.phone || fd.get('whatsapp') || '');
+
   const updates = {
     venue_name: fd.get('venue_name'),
     normal_price: Number(fd.get('normal_price')),
@@ -1082,13 +1219,23 @@ async function saveSettings(e) {
     deposit_percent: Number(fd.get('deposit_percent')),
     opening_hour: Number(fd.get('opening_hour')),
     closing_hour: Number(fd.get('closing_hour')),
-    whatsapp: fd.get('whatsapp'),
+    whatsapp: primaryWa,
     vf_cash: fd.get('vf_cash'),
     instapay: fd.get('instapay')
   };
-  const { error } = await sb.from('settings').update(updates).eq('id', 1);
+
+  let payloadToSave = { ...updates };
+  const fullPayload = { ...updates, whatsapp_numbers: cleanList };
+  let { error } = await sb.from('settings').update(fullPayload).eq('id', 1);
+  if (error && String(error.message || '').toLowerCase().includes('whatsapp_numbers')) {
+    const fallbackRes = await sb.from('settings').update(payloadToSave).eq('id', 1);
+    error = fallbackRes.error;
+  }
   if (error) return alert('خطأ في الحفظ: ' + error.message);
-  state.settings = { ...state.settings, ...updates };
+
+  state.whatsappNumbers = cleanList;
+  syncPrimaryWhatsappField();
+  state.settings = { ...state.settings, ...updates, whatsapp_numbers: cleanList };
   alert('تم حفظ الإعدادات بنجاح على السحابة ✅');
   render();
 }
@@ -1891,9 +2038,73 @@ function renderAdminSettings() {
           <input name="closing_hour" type="number" value="${s.closing_hour}" class="w-full p-2.5 border rounded-xl" />
         </div>
       </div>
-      <div>
-        <label class="font-bold block mb-1">رقم واتساب استقبال الحجوزات (بالكود الدولي 20)</label>
-        <input name="whatsapp" value="${s.whatsapp}" class="w-full p-2.5 border rounded-xl" dir="ltr" />
+      <div class="p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2.5">
+        <div class="flex justify-between items-center">
+          <label class="font-extrabold text-slate-800">أرقام واتساب استقبال الحجوزات (غير محدود)</label>
+          <span class="text-[11px] text-slate-500">المفعّل: <b class="text-emerald-700">${(state.whatsappNumbers || []).filter(w => w.active !== false && w.phone).length}</b></span>
+        </div>
+
+        <div class="flex gap-1.5">
+          <input id="newWaNumberInput" type="tel" value="${state.newWhatsappInput || ''}"
+            oninput="state.newWhatsappInput=this.value"
+            placeholder="أضف رقم واتساب جديد (مثال: 2010xxxxxxxx)"
+            class="flex-1 p-2.5 border border-slate-300 bg-white rounded-xl outline-none" dir="ltr" />
+          <button type="button" onclick="addWhatsappNumberRow()"
+            class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shrink-0">
+            + إضافة (Add)
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          ${!(state.whatsappNumbers || []).length ? `
+            <div class="text-[11px] text-slate-400 text-center py-2">لا توجد أرقام مضافة بعد. اضغط "+ إضافة (Add)" لإضافة رقم.</div>
+          ` : (state.whatsappNumbers || []).map((w) => {
+            const isActive = w.active !== false;
+            return `
+              <div class="p-2.5 rounded-xl border ${isActive
+                ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                : 'bg-rose-50 border-rose-400 text-rose-950'} space-y-2">
+                <div class="flex justify-between items-center gap-2">
+                  <span class="text-[11px] font-extrabold px-2 py-0.5 rounded-lg ${isActive
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-rose-600 text-white'}">
+                    ${isActive ? '🟢 مفعّل (لا يمكن التعديل)' : '🔴 موقوف (يمكن التعديل أو المسح أو الاستبدال)'}
+                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="toggleWhatsappNumberActive('${w.id}')"
+                      class="px-2.5 py-1 rounded-lg font-extrabold text-[11px] ${isActive
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'}">
+                      ${isActive ? 'إيقاف للتعديل' : 'تفعيل'}
+                    </button>
+                    <button type="button" onclick="removeWhatsappNumberRow('${w.id}')"
+                      title="حذف الخانة"
+                      class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]">
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                <div class="flex gap-1.5 items-center">
+                  <input type="tel" value="${w.phone || ''}"
+                    ${isActive ? 'readonly disabled' : ''}
+                    oninput="updateWhatsappNumberValue('${w.id}', this.value)"
+                    placeholder="اكتب أو استبدل رقم الواتساب (2010xxxxxxxx)"
+                    class="flex-1 p-2 rounded-xl border font-bold outline-none ${isActive
+                      ? 'bg-emerald-100/80 border-emerald-300 text-emerald-900 cursor-not-allowed'
+                      : 'bg-white border-rose-300 text-slate-900 focus:border-rose-500'}" dir="ltr" />
+                  ${!isActive ? `
+                    <button type="button" onclick="clearWhatsappNumberValue('${w.id}')"
+                      class="px-2.5 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[11px] shrink-0">
+                      مسح الرقم
+                    </button>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        <input type="hidden" name="whatsapp" value="${s.whatsapp || ''}" />
       </div>
       <div>
         <label class="font-bold block mb-1">رقم فودافون كاش للتحويل</label>
